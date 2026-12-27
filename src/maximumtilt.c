@@ -597,6 +597,14 @@ static void hook_import(const char *name, void *to)
     DWORD slot = import_slot(name);
     if (slot) poke(slot, &to, 4);
 }
+/* Full Tilt! 1 stores every string one character short (it passes lstrlen(s + 1), not
+   lstrlen(s) + 1), which damages the high scores and the entries for its table selector. */
+static LONG WINAPI my_RegSetValueExA(HKEY k, LPCSTR name, DWORD r, DWORD type, const BYTE *data, DWORD size)
+{
+    if (type == REG_SZ && data) size = lstrlenA((LPCSTR)data) + 1;
+    return RegSetValueExA(k, name, r, type, data, size);
+}
+
 static void install(HINSTANCE self)
 {
     static const struct { const char *name; void *to; } hook[] = {
@@ -634,6 +642,7 @@ static void install(HINSTANCE self)
     branch(g->at_music_on, 0xE8, my_music_option);
     real_prepare = *(PrepareFn *)import_slot("midiOutPrepareHeader");
     for (i = 0; i < HOOKS; i++) hook_import(hook[i].name, hook[i].to);
+    if (!g->second) hook_import("RegSetValueExA", my_RegSetValueExA);
     if (g->second && cdmusic_init(self)) {
         hook_import("mciSendCommandA", cdmusic_mciSendCommandA);
         hook_import("GetLogicalDriveStringsA", cdmusic_GetLogicalDriveStringsA);

@@ -6,5 +6,5 @@ cd "$(dirname "$0")"
 mkdir -p build
 ${CC:-i686-w64-mingw32-gcc} -O3 -msse2 -Wall -shared -static -s \
     -o build/DSOUND.dll src/maximumtilt.c src/controls.c src/cdmusic.c src/dsound.def \
-    -lgdi32 -luser32 -lwinmm -Wl,--kill-at
+    -lgdi32 -luser32 -lwinmm -ladvapi32 -Wl,--kill-at
 cp config/MaximumTilt.ini build/
