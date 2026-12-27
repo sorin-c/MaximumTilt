@@ -11,7 +11,7 @@ All six tables work: borderless scaled full screen, centred window, music crash 
 The launcher installs either game, or both, and starts the tables.
 
 ## Getting started
-1. Put `MaximumTilt.exe` in a folder of its own and run it.
+1. Download the zip from the [latest release](https://github.com/sorin-c/MaximumTilt/releases/latest), put `MaximumTilt.exe` in a folder of its own and run it. Windows may warn you because the program isn't signed; choose **More info**, then **Run anyway**.
 2. Choose your copy of a game, or drop it on the window. It can be:
    - a CD image: `.iso`, `.img`, or `.bin` with its `.cue`
    - a `.zip` with a CD image or the game's files in it
