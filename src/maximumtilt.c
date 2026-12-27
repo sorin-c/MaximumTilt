@@ -9,8 +9,8 @@
  *   - the table is drawn into a back buffer and scaled to fit, aspect kept,
  *     with black borders;
  *   - the window is centred instead of starting half off the left edge;
- *   - MIDI headers are cleared before use, and music is not started and
- *     stopped in the same instant, both of which could crash;
+ *   - MIDI music plays from a thread of its own, so that switching it does not
+ *     hold up the game (see midi.c);
  *   - Full Tilt! 2's CD music plays from files (see cdmusic.c);
  *   - keyboard and XInput gamepad controls come from MaximumTilt.ini
  *     (see controls.c);
@@ -25,6 +25,7 @@
 #include "cdmusic.h"
 #include "controls.h"
 #include "menu.h"
+#include "midi.h"
 
 /* ---------- DirectSound pass-through ---------- */
 static const char *const names[13] = { 0,
@@ -564,6 +565,7 @@ static int __cdecl my_pump(void)
     if (!ready) { ready = 1; SetUnhandledExceptionFilter(crash_filter); }
     running = CALL(pump);
     if (running) { poll_controls(); remember_music(); }
+    else midi_leaving();
     return running;
 }
 /* The old joystick option would read the same pad and fight over the buttons. */
@@ -572,21 +574,7 @@ static void __cdecl my_joystick(void)
     if (!controls_pad_present()) CALL(joystick);
 }
 
-/* ---------- music ----------
- * The game builds its MIDI stream headers in uncleared memory and sets only
- * some fields. The reserved ones, which belong to Windows and must start at
- * zero, hold leftovers of other data, so starting the music can crash.
- * Layout: lpData, length, recorded, user, flags, next, reserved, offset,
- * reserved[8]. */
-typedef UINT (WINAPI *PrepareFn)(HANDLE, DWORD *, UINT);
-static PrepareFn real_prepare;
-static UINT WINAPI my_midiOutPrepareHeader(HANDLE h, DWORD *hdr, UINT size)
-{
-    if (hdr && size == 64 && !(hdr[4] & 2 /* MHDR_PREPARED */))
-        memset(hdr + 4, 0, 12 * sizeof(DWORD));
-    return real_prepare(h, hdr, size);
-}
-
+/* ---------- music ---------- */
 /* The games save this option only when closed normally; save it when it changes. */
 static void remember_music(void)
 {
@@ -710,7 +698,12 @@ static void install(HINSTANCE self)
         { "DrawTextA", my_DrawTextA }, { "ReleaseDC", my_ReleaseDC },
         { "DispatchMessageA", my_DispatchMessageA }, { "CheckMenuItem", my_CheckMenuItem },
         { "TranslateAcceleratorA", my_TranslateAcceleratorA },
-        { "midiOutPrepareHeader", my_midiOutPrepareHeader } };
+        { "midiStreamOpen", midi_StreamOpen }, { "midiStreamProperty", midi_StreamProperty },
+        { "midiOutPrepareHeader", midi_PrepareHeader },
+        { "midiOutUnprepareHeader", midi_UnprepareHeader },
+        { "midiStreamOut", midi_StreamOut }, { "midiStreamRestart", midi_StreamRestart },
+        { "midiStreamPause", midi_StreamPause }, { "midiOutReset", midi_OutReset },
+        { "midiStreamClose", midi_StreamClose } };
     enum { HOOKS = sizeof hook / sizeof *hook };
     BYTE *b = (BYTE *)GetModuleHandleA(0);
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
@@ -728,6 +721,7 @@ static void install(HINSTANCE self)
         !is_call(g->at_music_on, g->music_on) ||
         (g->at_offsets2 && !is_call(g->at_offsets2, g->offsets))) return;
     for (i = 0; i < HOOKS; i++) if (!import_slot(hook[i].name)) return;
+    if (!midi_init()) return;
     controls_init(self);
     skip_intro();
     branch(g->enter, 0xE9, my_enter);
@@ -740,7 +734,6 @@ static void install(HINSTANCE self)
     branch(g->at_pump, 0xE8, my_pump);
     branch(g->at_joystick, 0xE8, my_joystick);
     branch(g->at_music_on, 0xE8, my_music_option);
-    real_prepare = *(PrepareFn *)import_slot("midiOutPrepareHeader");
     for (i = 0; i < HOOKS; i++) hook_import(hook[i].name, hook[i].to);
     if (!g->second) hook_import("RegSetValueExA", my_RegSetValueExA);
     if (g->second && cdmusic_init(self)) {
