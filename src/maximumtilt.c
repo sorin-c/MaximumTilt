@@ -1,5 +1,5 @@
-/* MaximumTilt: Windows 11 fixes for the three Full Tilt! Pinball tables
- * (CADET.EXE, DRAGON.EXE and PIRATES.EXE, the 32-bit Windows 95 versions).
+/* MaximumTilt: Windows 11 fixes for the Full Tilt! and Full Tilt! 2 pinball
+ * tables (the 32-bit Windows 95 versions).
  *
  * Built as DSOUND.dll and placed beside the table's EXE. The game imports only
  * DirectSoundCreate from DSOUND; every DirectSound export is passed on to the
@@ -11,14 +11,16 @@
  *   - the window is centred instead of starting half off the left edge;
  *   - MIDI headers are cleared before use, and music is not started and
  *     stopped in the same instant, both of which could crash;
+ *   - Full Tilt! 2's CD music plays from files (see cdmusic.c);
  *   - keyboard and XInput gamepad controls come from MaximumTilt.ini
  *     (see controls.c).
- * If the EXE is not one of the three expected builds, nothing is patched.
+ * If the EXE is not one of the builds listed below, nothing is patched.
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <string.h>
 #include <stdlib.h>
+#include "cdmusic.h"
 #include "controls.h"
 
 /* ---------- DirectSound pass-through ---------- */
@@ -50,43 +52,85 @@ __attribute__((used)) void *__cdecl resolve(int i)
     "\n call _resolve\n add $4,%esp\n jmp *%eax\n");
 FWD(1) FWD(2) FWD(3) FWD(4) FWD(5) FWD(6) FWD(7) FWD(8) FWD(9) FWD(10) FWD(11) FWD(12)
 
-/* ---------- the three tables ----------
- * The tables share one engine: its code sits at the same addresses in all
- * three programs, but their data does not. Addresses are absolute (the EXEs
- * always load at 0x400000). */
+/* ---------- the tables ----------
+ * All tables share one engine, but each program has it at different addresses.
+ * (The first game's three have the same code addresses.) Addresses are
+ * absolute: the EXEs always load at 0x400000. Full Tilt! 2 was built with
+ * another compiler, so its functions start differently. */
 typedef struct {
+    const char *name;
     DWORD stamp, entry;                /* PE time stamp and entry point */
-    DWORD window;                      /* hwnd, saved rectangle, table size, offsets */
-    DWORD options;                     /* player's settings */
-    DWORD palette;
-    DWORD state;                       /* full screen, repaint, paused, active */
+    int   second;                      /* Full Tilt! 2 */
+    /* data */
+    DWORD hwnd, rect, view, keys, music;
+    DWORD palette, full, repaint, noinput, paused, active;
+    /* functions */
+    DWORD enter, leave, offsets, paint, displaychange, mouse;
+    DWORD draw_all, pump, joystick, toggle, music_on, music_off;
+    /* where they are called; offsets has a second caller in Full Tilt! 2 */
+    DWORD at_offsets, at_offsets2, at_paint, at_displaychange;
+    DWORD at_mouse, at_pump, at_joystick, at_music_on;
 } Game;
+#define FT1_CODE \
+      0x408440, 0x408590, 0x408280, 0x408980, 0x4086e0, 0x408aa0, \
+      0x41d120, 0x4219e0, 0x401c00, 0x40f6e0, 0x40ebf0, 0x40ebc0, \
+      0x408399, 0, 0x4210d9, 0x421189, \
+      0x42164e, 0x42235d, 0x42246a, 0x40f75f
 static const Game games[] = {
-    { 0x314bd270, 0x2b893, 0x432008, 0x432f20, 0x433540, 0x43622c },  /* Space Cadet */
-    { 0x314bd33c, 0x2d083, 0x434008, 0x434f40, 0x435560, 0x43822c },  /* Dragon's Keep */
-    { 0x314bd2e6, 0x2e8c3, 0x435008, 0x435fb0, 0x4365d0, 0x43922c },  /* Skulduggery */
+    { "Space Cadet", 0x314bd270, 0x2b893, 0,
+      0x432008, 0x432030, 0x432900, 0x432f54, 0x432f24,
+      0x433540, 0x43622c, 0x436234, 0x432810, 0x437750, 0x437778,
+      FT1_CODE },
+    { "Dragon's Keep", 0x314bd33c, 0x2d083, 0,
+      0x434008, 0x434030, 0x434900, 0x434f74, 0x434f44,
+      0x435560, 0x43822c, 0x438234, 0x434810, 0x439750, 0x439778,
+      FT1_CODE },
+    { "Skulduggery", 0x314bd2e6, 0x2e8c3, 0,
+      0x435008, 0x435030, 0x435900, 0x435fe4, 0x435fb4,
+      0x4365d0, 0x43922c, 0x439234, 0x435810, 0x43a750, 0x43a778,
+      FT1_CODE },
+    { "Alien Daze", 0xa2092159, 0x1000, 1,
+      0x447654, 0x447624, 0x4488d8, 0x448570, 0x448544,
+      0x44765c, 0x43d64c, 0x43d654, 0x448740, 0x440b18, 0x440b44,
+      0x40be84, 0x40bfac, 0x40bd04, 0x40c338, 0x40c0dc, 0x40c45c,
+      0x426d30, 0x42b274, 0x40db0c, 0x4155fc, 0x4034f0, 0x4034d0,
+      0x40bdfb, 0x426869, 0x42aab2, 0x42aac3,
+      0x42adff, 0x42bc8a, 0x42bda0, 0x4156c4 },
+    { "Captain Hero", 0x9f1a2159, 0x1000, 1,
+      0x44a39c, 0x44a36c, 0x44b620, 0x44b2b8, 0x44b28c,
+      0x44a3a4, 0x444934, 0x44493c, 0x44b488, 0x447e08, 0x447e34,
+      0x414238, 0x414360, 0x4140b8, 0x4146ec, 0x414490, 0x414810,
+      0x42f0c8, 0x43360c, 0x415ec0, 0x41d9b0, 0x40ca74, 0x40ca54,
+      0x4141af, 0x42ec01, 0x432e4a, 0x432e5b,
+      0x433197, 0x434022, 0x434138, 0x41da78 },
+    { "Mad Scientist", 0x9d092159, 0x1000, 1,
+      0x4493dc, 0x4493ac, 0x44a660, 0x44a2f8, 0x44a2cc,
+      0x4493e4, 0x43e64c, 0x43e654, 0x44a4c8, 0x441a70, 0x441a9c,
+      0x40bef8, 0x40c020, 0x40bd78, 0x40c3ac, 0x40c150, 0x40c4d0,
+      0x426e04, 0x42b364, 0x40db80, 0x4156c0, 0x40401c, 0x403ffc,
+      0x40be6f, 0x42693d, 0x42aba2, 0x42abb3,
+      0x42aeef, 0x42bd7a, 0x42be90, 0x415788 },
 };
 static const Game *game;
 
 #define G(t,a)     (*(volatile t *)(a))
-#define g_hwnd     G(HWND, game->window)
-#define g_rect     G(RECT, game->window + 0x28)    /* saved windowed rectangle */
-#define g_noinput  G(int,  game->window + 0x808)
-#define g_tableW   G(int,  game->window + 0x904)
-#define g_tableH   G(int,  game->window + 0x908)
-#define g_offX     G(int,  game->window + 0x915)
-#define g_offY     G(int,  game->window + 0x919)
-#define g_music    G(int,  game->options + 0x04)
-#define g_keys     ((volatile int *)(game->options + 0x34))  /* in ACT_ order */
+#define g_hwnd     G(HWND, game->hwnd)
+#define g_rect     G(RECT, game->rect)             /* saved windowed rectangle */
+#define g_tableW   G(int,  game->view + 0x0c)
+#define g_tableH   G(int,  game->view + 0x10)
+#define g_offX     G(int,  game->view + 0x1d)
+#define g_offY     G(int,  game->view + 0x21)
+#define g_keys     ((volatile int *)game->keys)    /* in ACT_ order */
+#define g_music    G(int,  game->music)
 #define g_palette  G(HPALETTE, game->palette)
-#define g_full     G(int,  game->state)
-#define g_repaint  G(int,  game->state + 0x08)
-#define g_paused   G(int,  game->state + 0x1524)
-#define g_active   G(int,  game->state + 0x154c)
-#define game_offsets        ((void (__cdecl *)(void))0x408280)
-#define game_paint          ((void (__cdecl *)(void))0x408980)
-#define game_displaychange  ((int  (__cdecl *)(void))0x4086e0)
-#define game_draw_all       ((void (__cdecl *)(void))0x41d120)
+#define g_full     G(int,  game->full)
+#define g_repaint  G(int,  game->repaint)
+#define g_noinput  G(int,  game->noinput)
+#define g_paused   G(int,  game->paused)
+#define g_active   G(int,  game->active)
+
+/* calling the game's own functions; all but toggle and mouse take nothing */
+#define CALL(f)    (((int (__cdecl *)(void))game->f)())
 
 typedef struct { HDC dc; HBITMAP bmp, old; DWORD *px; int w, h; } Surf;
 static Surf src, dst;
@@ -314,14 +358,14 @@ static int __cdecl my_leave(void)
 }
 static void __cdecl my_offsets(void)
 {
-    game_offsets();
+    CALL(offsets);
     if (g_full) g_offX = g_offY = 0;   /* the back buffer has no border */
 }
 static void __cdecl my_paint(void)
 {
     HDC hdc;
     if (!g_full || !entered) {
-        game_paint();                  /* leaves a thin strip under the table */
+        CALL(paint);                  /* leaves a thin strip under the table */
         if ((hdc = GetDC(g_hwnd)) != 0) {
             RECT c;
             GetClientRect(g_hwnd, &c);
@@ -331,7 +375,7 @@ static void __cdecl my_paint(void)
         }
         return;
     }
-    game_draw_all();
+    CALL(draw_all);
     g_repaint = 0;
     if (!prepare()) return;
     hdc = GetDC(g_hwnd);
@@ -346,12 +390,12 @@ static void __cdecl my_paint(void)
 }
 static int __cdecl my_displaychange(void)
 {
-    if (!g_full || !entered) return game_displaychange();
+    if (!g_full || !entered) return CALL(displaychange);
     cover_monitor();
     InvalidateRect(g_hwnd, 0, FALSE);
     return 0;
 }
-static DWORD WINAPI my_mouse(DWORD lp)   /* window position -> table position */
+static DWORD table_pos(DWORD lp)       /* window position -> table position */
 {
     int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
     if (g_full && entered && prepare()) {
@@ -363,15 +407,18 @@ static DWORD WINAPI my_mouse(DWORD lp)   /* window position -> table position */
     } else { x -= g_offX; y -= g_offY; }
     return MAKELONG(x, y);
 }
+static DWORD WINAPI  my_mouse(DWORD lp)  { return table_pos(lp); }
+static DWORD __cdecl my_mouse2(DWORD lp) { return table_pos(lp); }
 
 /* ---------- controls ----------
  * controls.c says which actions are held; here they become key messages using
  * the game's own key settings, exactly as its built-in joystick code does. */
-#define game_pump      ((int  (__cdecl *)(void))0x4219e0)
-#define game_joystick  ((void (__cdecl *)(void))0x401c00)
-#define game_toggle    ((void (WINAPI *)(DWORD))0x40f6e0)   /* flips an option, ticks its menu item */
-#define game_music_on  ((void (__cdecl *)(void))0x40ebf0)
-#define game_music_off ((void (__cdecl *)(void))0x40ebc0)
+/* flips an option and ticks its menu item */
+static void game_toggle(DWORD id)
+{
+    if (game->second) ((void (__cdecl *)(DWORD))game->toggle)(id);
+    else ((void (WINAPI *)(DWORD))game->toggle)(id);
+}
 #define CMD_MUSIC  202                 /* the game's own menu commands */
 
 static int heldKey[ACT_KEYS];          /* key code we are holding down, or 0 */
@@ -382,8 +429,8 @@ static void run_command(int action)
     int id = menu[action - ACT_KEYS];
     if (id == CMD_MUSIC) {             /* the menu command would also pause */
         game_toggle(CMD_MUSIC);
-        if (!g_music) game_music_off();
-        else if (!g_paused) game_music_on();   /* otherwise resuming starts it */
+        if (!g_music) CALL(music_off);
+        else if (!g_paused) CALL(music_on);   /* otherwise resuming starts it */
     } else SendMessageA(g_hwnd, WM_COMMAND, id, 0);
 }
 
@@ -441,14 +488,14 @@ static int __cdecl my_pump(void)
     static int ready;
     int running;
     if (!ready) { ready = 1; SetUnhandledExceptionFilter(crash_filter); }
-    running = game_pump();
+    running = CALL(pump);
     if (running) poll_controls();
     return running;
 }
 /* The old joystick option would read the same pad and fight over the buttons. */
 static void __cdecl my_joystick(void)
 {
-    if (!controls_pad_present()) game_joystick();
+    if (!controls_pad_present()) CALL(joystick);
 }
 
 /* ---------- music ----------
@@ -545,9 +592,13 @@ static DWORD import_slot(const char *name)
     }
     return 0;
 }
+static void hook_import(const char *name, void *to)
+{
+    DWORD slot = import_slot(name);
+    if (slot) poke(slot, &to, 4);
+}
 static void install(HINSTANCE self)
 {
-    static const BYTE enter[6] = { 0x81, 0xEC, 0xA4, 0, 0, 0 };
     static const struct { const char *name; void *to; } hook[] = {
         { "StretchDIBits", my_StretchDIBits }, { "FindWindowA", my_FindWindowA },
         { "DrawTextA", my_DrawTextA }, { "ReleaseDC", my_ReleaseDC },
@@ -556,34 +607,39 @@ static void install(HINSTANCE self)
     enum { HOOKS = sizeof hook / sizeof *hook };
     BYTE *b = (BYTE *)GetModuleHandleA(0);
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
-    DWORD slot[HOOKS];
+    const Game *g;
     int i;
     if ((DWORD)b != 0x400000) return;
     for (i = 0; i < (int)(sizeof games / sizeof *games); i++)
         if (nt->FileHeader.TimeDateStamp == games[i].stamp &&
             nt->OptionalHeader.AddressOfEntryPoint == games[i].entry) game = &games[i];
-    if (!game) return;
-    /* the code must be what we expect, and use the data addresses above */
-    if (memcmp((void *)0x408440, enter, 6) || *(WORD *)0x408590 != 0x3D83 ||
-        *(DWORD *)0x408592 != game->state + 0x10) return;
-    if (!is_call(0x408399, 0x408280) || !is_call(0x4210d9, 0x408980) ||
-        !is_call(0x421189, 0x4086e0) || !is_call(0x42164e, 0x408aa0) ||
-        !is_call(0x42235d, 0x4219e0) || !is_call(0x42246a, 0x401c00) ||
-        !is_call(0x40f75f, 0x40ebf0)) return;
-    for (i = 0; i < HOOKS; i++)
-        if (!(slot[i] = import_slot(hook[i].name))) return;
+    if (!(g = game)) return;
+    /* the code must be what we expect */
+    if (!is_call(g->at_offsets, g->offsets) || !is_call(g->at_paint, g->paint) ||
+        !is_call(g->at_displaychange, g->displaychange) || !is_call(g->at_mouse, g->mouse) ||
+        !is_call(g->at_pump, g->pump) || !is_call(g->at_joystick, g->joystick) ||
+        !is_call(g->at_music_on, g->music_on) ||
+        (g->at_offsets2 && !is_call(g->at_offsets2, g->offsets))) return;
+    for (i = 0; i < HOOKS; i++) if (!import_slot(hook[i].name)) return;
     controls_init(self);
-    branch(0x408440, 0xE9, my_enter);
-    branch(0x408590, 0xE9, my_leave);
-    branch(0x408399, 0xE8, my_offsets);
-    branch(0x4210d9, 0xE8, my_paint);
-    branch(0x421189, 0xE8, my_displaychange);
-    branch(0x42164e, 0xE8, my_mouse);
-    branch(0x42235d, 0xE8, my_pump);
-    branch(0x42246a, 0xE8, my_joystick);
-    branch(0x40f75f, 0xE8, my_music_option);
-    real_prepare = *(PrepareFn *)slot[HOOKS - 1];
-    for (i = 0; i < HOOKS; i++) poke(slot[i], &hook[i].to, 4);
+    branch(g->enter, 0xE9, my_enter);
+    branch(g->leave, 0xE9, my_leave);
+    branch(g->at_offsets, 0xE8, my_offsets);
+    if (g->at_offsets2) branch(g->at_offsets2, 0xE8, my_offsets);
+    branch(g->at_paint, 0xE8, my_paint);
+    branch(g->at_displaychange, 0xE8, my_displaychange);
+    branch(g->at_mouse, 0xE8, g->second ? (void *)my_mouse2 : (void *)my_mouse);
+    branch(g->at_pump, 0xE8, my_pump);
+    branch(g->at_joystick, 0xE8, my_joystick);
+    branch(g->at_music_on, 0xE8, my_music_option);
+    real_prepare = *(PrepareFn *)import_slot("midiOutPrepareHeader");
+    for (i = 0; i < HOOKS; i++) hook_import(hook[i].name, hook[i].to);
+    if (g->second && cdmusic_init(self)) {
+        hook_import("mciSendCommandA", cdmusic_mciSendCommandA);
+        hook_import("GetLogicalDriveStringsA", cdmusic_GetLogicalDriveStringsA);
+        hook_import("GetDriveTypeA", cdmusic_GetDriveTypeA);
+        hook_import("GetVolumeInformationA", cdmusic_GetVolumeInformationA);
+    }
 }
 BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
 {
