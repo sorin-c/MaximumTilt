@@ -3,6 +3,7 @@
  * The names of actions, keys and buttons here must match src/controls.c, which
  * reads the file inside the game. */
 #include "controls_window.h"
+#include "pad.h"
 #include <stdio.h>
 #include <wchar.h>
 
@@ -35,10 +36,7 @@ static const Name keyName[] = {
     { VK_OEM_5, L"Backslash" }, { VK_OEM_6, L"RBracket" }, { VK_OEM_7, L"Quote" },
     { VK_ADD, L"NumPlus", L"Num +" }, { VK_SUBTRACT, L"NumMinus", L"Num -" }, { VK_MULTIPLY, L"NumMultiply", L"Num *" },
     { VK_DIVIDE, L"NumDivide", L"Num /" }, { VK_DECIMAL, L"NumPeriod", L"Num ." }, { 0 } };
-#define PAD_LT     0x010000
-#define PAD_RT     0x020000
-#define PAD_STICK  0x3C0000            /* left, right, up, down */
-#define OLD_EXIT   0x0030              /* Back+Start used to exit; the game now ignores it there */
+#define OLD_EXIT   (PAD_BACK | PAD_START)      /* Back+Start used to exit; the game now ignores it there */
 static const Name padName[] = {        /* in the order a combination is written */
     { 0x0020, L"Back" }, { 0x0010, L"Start" }, { 0x0100, L"LB" }, { 0x0200, L"RB" }, { PAD_LT, L"LT" }, { PAD_RT, L"RT" },
     { 0x1000, L"A" }, { 0x2000, L"B" }, { 0x4000, L"X" }, { 0x8000, L"Y" },
@@ -227,7 +225,7 @@ static void assign(DWORD code)                 /* 0 clears the cell */
     if (!code) {
         if (slot < n) remove_at(list, slot);
         if (row == MENU && !list[0]) {         /* there must be a way in */
-            code = pad ? 0x0010 : VK_ESCAPE;
+            code = pad ? PAD_START : VK_ESCAPE;
             slot = 0;
         }
     }
@@ -248,40 +246,10 @@ static void assign(DWORD code)                 /* 0 clears the cell */
 }
 
 /* ---------- gamepad ---------- */
-typedef struct { WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } Pad;
-typedef struct { DWORD packet; Pad pad; } PadState;
-typedef DWORD (WINAPI *GetStateFn)(DWORD, PadState *);
-
-static int read_pads(DWORD *down)              /* number of gamepads connected */
-{
-    static GetStateFn get;
-    static int looked;
-    static const wchar_t *const dll[] = { L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll" };
-    int i, n = 0;
-    PadState s;
-    if (!looked)
-        for (looked = 1, i = 0; i < 3 && !get; i++) {
-            HMODULE m = LoadLibraryW(dll[i]);
-            if (m) get = (GetStateFn)(void *)GetProcAddress(m, "XInputGetState");
-        }
-    *down = 0;
-    for (i = 0; get && i < 4; i++) {
-        if (get(i, &s) != ERROR_SUCCESS) continue;
-        n++;
-        *down |= s.pad.buttons & 0xf3ff;
-        if (s.pad.lt > 60) *down |= PAD_LT;
-        if (s.pad.rt > 60) *down |= PAD_RT;
-        if (s.pad.lx < -16000) *down |= 0x040000;
-        if (s.pad.lx >  16000) *down |= 0x080000;
-        if (s.pad.ly >  16000) *down |= 0x100000;
-        if (s.pad.ly < -16000) *down |= 0x200000;
-    }
-    return n;
-}
 static void tick(void)
 {
     DWORD down;
-    int n = read_pads(&down);
+    int n = read_pads(&down, 0);
     if (!waiting || !is_pad(column)) return;
     say(n ? L"Press a button, or hold several together. Esc cancels."
           : L"No gamepad found. Connect an Xbox-style gamepad, or press Esc to cancel.");
@@ -290,7 +258,7 @@ static void tick(void)
     else if (down & PAD_STICK) down = (down & ~PAD_STICK) | ((down & PAD_STICK) & -(down & PAD_STICK));
     pressed |= down;
     if (pressed && !down) {                    /* the held stick is masked above: look again */
-        read_pads(&down);
+        read_pads(&down, 0);
         if (!down) assign(pressed);
     }
 }

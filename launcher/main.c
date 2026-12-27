@@ -5,6 +5,7 @@
 #define COBJMACROS
 #include "games.h"
 #include "controls_window.h"
+#include "pad.h"
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -19,6 +20,7 @@
 #define TILE_Y 131
 
 enum { ID_PLAY = 1, ID_TILE = 100, ID_GAME = 110, ID_ADD = 120, ID_CONTROLS, ID_FILE, ID_FOLDER, ID_CANCEL };
+#define PAD_TIMER 2
 #define WM_INSTALLED (WM_APP + 1)
 #define WM_PLAYED    (WM_APP + 2)
 
@@ -26,7 +28,7 @@ static HWND win, tile[TABLES], tab[GAMES], play, add, controls, pickFile, pickFo
 static HFONT font, bold, big;
 static HBITMAP art[GAMES], pic[GAMES][TABLES];          /* original size, 32-bit */
 static HBITMAP back, tileBack[TABLES];                  /* scaled, for the current page */
-static int game, chosen, hot = -1, installing, playing;
+static int game, chosen, hot = -1, installing, playing, inMenu;
 static double zoom;                                     /* screen pixels per art pixel */
 static int artW, artH, barH, dpi = 96;
 static Job job;
@@ -384,7 +386,9 @@ static void add_menu(void)
     AppendMenuW(m, 0, ID_FILE, L"Zip or CD image...");
     AppendMenuW(m, 0, ID_FOLDER, L"Folder or CD...");
     GetWindowRect(add, &r);
+    inMenu = 1;
     TrackPopupMenu(m, TPM_BOTTOMALIGN, r.left, r.top, 0, win, 0);
+    inMenu = 0;
     DestroyMenu(m);
 }
 
@@ -444,11 +448,46 @@ static void select_table(int t)
     SetFocus(tile[t]);
     InvalidateRect(win, 0, FALSE);
 }
-static void step_table(int by)
+static void step_table(int by)         /* through the tables of both games */
 {
-    int t = chosen;
-    do t = (t + by + TABLES) % TABLES; while (t != chosen && !table_installed(game, t));
-    select_table(t);
+    int k = game * TABLES + chosen, all = GAMES * TABLES;
+    do k = (k + by + all) % all; while (!table_installed(k / TABLES, k % TABLES));
+    chosen = k % TABLES;
+    if (game != k / TABLES) { game = k / TABLES; layout(); }
+    select_table(chosen);
+}
+static void other_game(void)
+{
+    if (!any_table(!game)) return;
+    game = !game;
+    layout();
+    select_table(chosen);
+}
+/* The gamepad works while this window is in front. After anything else, such as a
+ * table, it must be let go first, so that one press never does two things. */
+static void read_gamepad(void)
+{
+    static int ready;
+    static DWORD held, next;
+    DWORD down, right, way, now = GetTickCount();
+    if (playing || inMenu || !page_ready() || GetForegroundWindow() != win) { ready = 0; return; }
+    read_pads(&down, &right);
+    if (!ready) {
+        if (down | right) return;
+        ready = 1; held = 0;
+    }
+    right |= down;
+    way = right & (PAD_SLEFT | PAD_LEFT) ? PAD_LEFT : right & (PAD_SRIGHT | PAD_RIGHT) ? PAD_RIGHT
+        : right & (PAD_SUP | PAD_UP) ? PAD_UP : right & (PAD_SDOWN | PAD_DOWN) ? PAD_DOWN : 0;
+    down = way | (down & (PAD_A | PAD_START));
+    if (down & ~held & (PAD_A | PAD_START)) { ready = 0; start_table(); return; }
+    if (way && (way != (held & 15) || (int)(now - next) >= 0)) {       /* repeats while held */
+        next = now + (way != (held & 15) ? 450 : 220);
+        if (way == PAD_LEFT) step_table(-1);
+        else if (way == PAD_RIGHT) step_table(1);
+        else if (!(held & 15)) other_game();
+    }
+    held = down;
 }
 static HWND child(const wchar_t *class, const wchar_t *label, DWORD style, int id)
 {
@@ -548,6 +587,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     case WM_TIMER: {
         RECT r = { 0, artH / 2 - px(36), artW, artH / 2 - px(8) };
+        if (w == PAD_TIMER) { read_gamepad(); return 0; }
         SendMessageW(bar, PBM_SETPOS, job.permille, 0);
         InvalidateRect(h, &r, FALSE);
         return 0;
@@ -591,6 +631,7 @@ static int keys(MSG *m)                /* arrows move between tables, Enter play
     if (!on) return 0;
     if (m->wParam == VK_LEFT) step_table(-1);
     else if (m->wParam == VK_RIGHT) step_table(1);
+    else if (m->wParam == VK_UP || m->wParam == VK_DOWN) other_game();
     else if (m->wParam == VK_RETURN) start_table();
     else return 0;
     return 1;
@@ -639,6 +680,7 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE unused, wchar_t *line, int show)
     game = !any_table(0) && any_table(1);
     load_art();
     resize(1);
+    SetTimer(win, PAD_TIMER, 30, 0);
     ShowWindow(win, show);
     SetFocus(page_ready() ? tile[chosen] : pickFile);
     while (GetMessageW(&m, 0, 0, 0) > 0)

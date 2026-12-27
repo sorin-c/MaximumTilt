@@ -16,7 +16,7 @@ The launcher installs either game, or both, and starts the tables.
    - a CD image: `.iso`, `.img`, or `.bin` with its `.cue`
    - a `.zip` with a CD image or the game's files in it
    - the CD itself, or a folder with the game in it
-3. Pick a table and press Play. Music is off until you turn it on in the table's menu (Esc) or with Ctrl+M.
+3. Pick a table and press Play. On a gamepad, choose with a stick or the D-pad (up and down switch between the games) and press A or Start. Music is off until you turn it on in the table's menu (Esc) or with Ctrl+M.
 
 Either game works without the other. They are installed beside `MaximumTilt.exe` in `FullTilt1` and `FullTilt2`, or in `%LOCALAPPDATA%\MaximumTilt` if that folder can't be written to. To remove a game, delete its folder. The Full Tilt! 2 CD music is only copied from a `.bin` image with its `.cue`, not from a real disc.
 
