@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
-enum { ACTIONS = 13, MENU = 12, SLOTS = 2, KEPT = 7, COLUMNS = 2 * SLOTS, OWN_KEYS = 6 };
+enum { ACTIONS = 13, EXIT = 11, MENU = 12, SLOTS = 2, KEPT = 7, COLUMNS = 2 * SLOTS, OWN_KEYS = 6 };
 enum { ID_CELL = 200, ID_RESET = 300, ID_CLEAR };
 #define TICK 1
 
@@ -17,7 +17,7 @@ static const struct { const wchar_t *name, *label, *pad, *key; } action[ACTIONS]
     { L"nudge_right", L"Nudge right", L"DPadRight" }, { L"nudge_up", L"Nudge up", L"DPadUp" },
     { L"pause", L"Pause (F3)", L"" }, { L"new_game", L"New game (F2)", L"" },
     { L"full_screen", L"Full screen (F4)", L"" }, { L"music", L"Music (Ctrl+M)", L"Y" },
-    { L"sound", L"Sound (Ctrl+S)", L"" }, { L"exit", L"Exit table", L"Back+Start" },
+    { L"sound", L"Sound (Ctrl+S)", L"" }, { L"exit", L"Exit table", L"" },
     { L"menu", L"In-game menu", L"Start", L"Esc" } };
 
 /* label is what the player sees, where the file's name for it is not clear enough */
@@ -38,6 +38,7 @@ static const Name keyName[] = {
 #define PAD_LT     0x010000
 #define PAD_RT     0x020000
 #define PAD_STICK  0x3C0000            /* left, right, up, down */
+#define OLD_EXIT   0x0030              /* Back+Start used to exit; the game now ignores it there */
 static const Name padName[] = {        /* in the order a combination is written */
     { 0x0020, L"Back" }, { 0x0010, L"Start" }, { 0x0100, L"LB" }, { 0x0200, L"RB" }, { PAD_LT, L"LT" }, { PAD_RT, L"RT" },
     { 0x1000, L"A" }, { 0x2000, L"B" }, { 0x4000, L"X" }, { 0x8000, L"Y" },
@@ -147,6 +148,7 @@ static void load(const wchar_t *path)          /* 0 for the defaults */
             else wcscpy(s, usual);
             read_list(pad, a, s);
         }
+    if ((k = position(bound[1][EXIT], OLD_EXIT)) >= 0) remove_at(bound[1][EXIT], k);
     /* What opens the menu does nothing else, as in the game. Older files have Start as pause. */
     for (pad = 0; pad < 2; pad++)
         for (a = 0; a < MENU; a++)
@@ -216,6 +218,10 @@ static void assign(DWORD code)                 /* 0 clears the cell */
         write_name(pad, code, 1, name, 160);
         _snwprintf(s, 300, L"%ls opens the in-game menu. Change that first to use it here.", name);
         stop_waiting(s);
+        return;
+    }
+    if (pad && row == EXIT && code == OLD_EXIT) {
+        stop_waiting(L"Back + Start can't be used to exit. Choose something else, or use the in-game menu.");
         return;
     }
     if (!code) {
