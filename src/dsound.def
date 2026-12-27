@@ -1,0 +1,14 @@
+LIBRARY DSOUND.dll
+EXPORTS
+  DirectSoundCreate=f_1 @1
+  DirectSoundEnumerateA=f_2 @2
+  DirectSoundEnumerateW=f_3 @3
+  DllCanUnloadNow=f_4 @4 PRIVATE
+  DllGetClassObject=f_5 @5 PRIVATE
+  DirectSoundCaptureCreate=f_6 @6
+  DirectSoundCaptureEnumerateA=f_7 @7
+  DirectSoundCaptureEnumerateW=f_8 @8
+  GetDeviceID=f_9 @9
+  DirectSoundFullDuplexCreate=f_10 @10
+  DirectSoundCreate8=f_11 @11
+  DirectSoundCaptureCreate8=f_12 @12

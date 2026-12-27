@@ -1,0 +1,9 @@
+/build/
+# original game files never belong in this repository
+*.EXE
+*.DAT
+*.MDS
+*.iso
+*.img
+*.bin
+*.cue
