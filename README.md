@@ -8,7 +8,19 @@ All six tables work: borderless scaled full screen, centred window, music crash 
 - **Full Tilt! Pinball**: Space Cadet, Dragon's Keep, Skulduggery.
 - **Full Tilt! 2 Pinball**: Alien Daze, Captain Hero, Mad Scientist. The CD music plays from files, so the disc is not needed.
 
-The launcher and installer are in progress.
+The launcher installs either game, or both, and starts the tables.
+
+## Getting started
+1. Put `MaximumTilt.exe` in a folder of its own and run it.
+2. Choose your copy of a game, or drop it on the window. It can be:
+   - a CD image: `.iso`, `.img`, or `.bin` with its `.cue`
+   - a `.zip` with a CD image or the game's files in it
+   - the CD itself, or a folder with the game in it
+3. Pick a table and press Play. Music is off until you press Ctrl+M in a table.
+
+Either game works without the other. They are installed beside `MaximumTilt.exe` in `FullTilt1` and `FullTilt2`, or in `%LOCALAPPDATA%\MaximumTilt` if that folder can't be written to. To remove a game, delete its folder. The Full Tilt! 2 CD music is only copied from a `.bin` image with its `.cue`, not from a real disc.
+
+`MaximumTilt.exe /install <file or folder>` installs without opening the window.
 
 ## Trying it by hand
 You need the 32-bit Windows 95 version of a game: `WIN95\FULLTILT` on the Full Tilt! CD, or `WIN95` on the Full Tilt! 2 CD. The Windows 3.1 versions cannot run on 64-bit Windows.
@@ -26,7 +38,10 @@ Put the disc's audio tracks beside the table folders as `CDMusic\Track02.wav` to
 ## In-game menu and controls
 Press **Esc**, or **Start** on a gamepad. The menu pauses the game and has new game, players, full screen, sounds, music, high scores and exit. It works with the keyboard, mouse and gamepad.
 
-Choose **Controls** there to change any key or button. Changes are saved to `MaximumTilt.ini`, which you can also edit by hand: it lists every key and button name, and changes apply while the game is running.
+Choose keys and gamepad buttons with **Controls** in the launcher, which sets them for all the tables, or in this menu, which sets them for the game you are playing. They are saved in `MaximumTilt.ini` in each game's folder, which you can also edit by hand: it lists every key and button name, and changes apply while the game is running.
 
 ## Building
 Run `./build.sh` with the 32-bit MinGW-w64 compiler installed.
+
+## Credits
+Zip files are read with [miniz](https://github.com/richgel999/miniz) (MIT licence, in `third_party/miniz`).
