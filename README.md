@@ -1,5 +1,5 @@
 # Maximum Tilt!
-Modern wrapper for the Full Tilt! 1 and 2 games to enable them to work correctly on Windows 11 with modern controller support.
+Modern wrapper for the Full Tilt! 1 and 2 games to enable them to work correctly on Windows 11 with full controller support.
 
 MaximumTilt contains no game files. You need your own copy of the games.
 
