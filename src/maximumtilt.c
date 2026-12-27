@@ -418,11 +418,18 @@ static DWORD __cdecl my_mouse2(DWORD lp) { return table_pos(lp); }
 /* ---------- controls ----------
  * controls.c says which actions are held; here they become key messages using
  * the game's own key settings, exactly as its built-in joystick code does. */
-/* flips an option and ticks its menu item */
-static void game_toggle(DWORD id)
+/* Flips an option and ticks its menu item. The first game's function removes its
+ * argument from the stack and the second's leaves it there, so the stack pointer
+ * is put back by hand. Written as two C calls, GCC 13 merges them into one of the
+ * first kind, which crashes the second game. */
+static __attribute__((noinline)) void game_toggle(DWORD id)
 {
-    if (game->second) ((void (__cdecl *)(DWORD))game->toggle)(id);
-    else ((void (WINAPI *)(DWORD))game->toggle)(id);
+    DWORD fn = game->toggle;
+    __asm__ volatile ("movl %%esp, %%esi\n\t"
+                      "pushl %1\n\t"
+                      "call *%0\n\t"
+                      "movl %%esi, %%esp"
+                      : "+a"(fn), "+d"(id) : : "ecx", "esi", "memory", "cc");
 }
 static HMENU gameMenu;                 /* it is taken off the window in full screen */
 static DWORD WINAPI my_CheckMenuItem(HMENU m, UINT id, UINT how)
