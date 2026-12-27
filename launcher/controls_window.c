@@ -6,18 +6,19 @@
 #include <stdio.h>
 #include <wchar.h>
 
-enum { ACTIONS = 12, SLOTS = 2, KEPT = 7, COLUMNS = 2 * SLOTS, OWN_KEYS = 6 };
+enum { ACTIONS = 13, MENU = 12, SLOTS = 2, KEPT = 7, COLUMNS = 2 * SLOTS, OWN_KEYS = 6 };
 enum { ID_CELL = 200, ID_RESET = 300, ID_CLEAR };
 #define TICK 1
 
 /* The keys in brackets are the games' own and always work as well. */
-static const struct { const wchar_t *name, *label, *pad; } action[ACTIONS] = {
+static const struct { const wchar_t *name, *label, *pad, *key; } action[ACTIONS] = {
     { L"left_flipper", L"Left flipper", L"LB, LT" }, { L"right_flipper", L"Right flipper", L"RB, RT" },
     { L"plunger", L"Plunger", L"A" }, { L"nudge_left", L"Nudge left", L"DPadLeft" },
     { L"nudge_right", L"Nudge right", L"DPadRight" }, { L"nudge_up", L"Nudge up", L"DPadUp" },
-    { L"pause", L"Pause (F3)", L"Start" }, { L"new_game", L"New game (F2)", L"" },
+    { L"pause", L"Pause (F3)", L"" }, { L"new_game", L"New game (F2)", L"" },
     { L"full_screen", L"Full screen (F4)", L"" }, { L"music", L"Music (Ctrl+M)", L"Y" },
-    { L"sound", L"Sound (Ctrl+S)", L"" }, { L"exit", L"Exit table", L"Back+Start" } };
+    { L"sound", L"Sound (Ctrl+S)", L"" }, { L"exit", L"Exit table", L"Back+Start" },
+    { L"menu", L"In-game menu", L"Start", L"Esc" } };
 
 /* label is what the player sees, where the file's name for it is not clear enough */
 typedef struct { DWORD code; const wchar_t *name, *label; } Name;
@@ -114,6 +115,15 @@ static DWORD read_name(int pad, wchar_t *s)
     return mask;
 }
 
+static void remove_at(DWORD *list, int i) { for (; i < KEPT; i++) list[i] = list[i + 1]; }
+
+static int position(const DWORD *list, DWORD code)
+{
+    int i;
+    for (i = 0; list[i]; i++) if (list[i] == code) return i;
+    return -1;
+}
+
 /* ---------- settings file ---------- */
 static void read_list(int pad, int a, wchar_t *s)
 {
@@ -129,14 +139,19 @@ static void read_list(int pad, int a, wchar_t *s)
 static void load(const wchar_t *path)          /* 0 for the defaults */
 {
     wchar_t s[256];
-    int a, pad;
+    int a, pad, i, k;
     for (pad = 0; pad < 2; pad++)
         for (a = 0; a < ACTIONS; a++) {
-            const wchar_t *usual = pad ? action[a].pad : L"";
+            const wchar_t *usual = pad ? action[a].pad : action[a].key ? action[a].key : L"";
             if (path) GetPrivateProfileStringW(pad ? L"gamepad" : L"keyboard", action[a].name, usual, s, 256, path);
             else wcscpy(s, usual);
             read_list(pad, a, s);
         }
+    /* What opens the menu does nothing else, as in the game. Older files have Start as pause. */
+    for (pad = 0; pad < 2; pad++)
+        for (a = 0; a < MENU; a++)
+            for (i = 0; bound[pad][MENU][i]; i++)
+                if ((k = position(bound[pad][a], bound[pad][MENU][i])) >= 0) remove_at(bound[pad][a], k);
 }
 static int store(const wchar_t *path)
 {
@@ -189,8 +204,6 @@ static void stop_waiting(const wchar_t *why)
 }
 #define USUAL L"Click a box to change it. \"Game default\" is the key set in the game's own F8 window."
 
-static void remove_at(DWORD *list, int i) { for (; i < KEPT; i++) list[i] = list[i + 1]; }
-
 static void assign(DWORD code)                 /* 0 clears the cell */
 {
     int pad = is_pad(column), slot = column % SLOTS, a, i, n;
@@ -199,10 +212,22 @@ static void assign(DWORD code)                 /* 0 clears the cell */
     wcscpy(s, USUAL);
     for (n = 0; list[n]; n++) ;
     if (slot > n) slot = n;
-    if (!code) { if (slot < n) remove_at(list, slot); }
-    else {
+    if (code && row != MENU && position(bound[pad][MENU], code) >= 0) {
+        write_name(pad, code, 1, name, 160);
+        _snwprintf(s, 300, L"%ls opens the in-game menu. Change that first to use it here.", name);
+        stop_waiting(s);
+        return;
+    }
+    if (!code) {
+        if (slot < n) remove_at(list, slot);
+        if (row == MENU && !list[0]) {         /* there must be a way in */
+            code = pad ? 0x0010 : VK_ESCAPE;
+            slot = 0;
+        }
+    }
+    if (code) {
+        if (!list[slot]) list[slot + 1] = 0;
         list[slot] = code;
-        if (slot == n) list[n + 1] = 0;
         for (i = KEPT - 1; i >= 0; i--) if (i != slot && list[i] == code) remove_at(list, i);
         for (a = 0; a < ACTIONS; a++)          /* one key cannot do two things */
             for (i = KEPT - 1; a != row && i >= 0; i--)
@@ -269,7 +294,7 @@ static void take_key(WPARAM wp, LPARAM lp)
 {
     DWORD vk = (DWORD)wp;
     wchar_t s[160];
-    if (vk == VK_ESCAPE) { stop_waiting(USUAL); return; }
+    if (vk == VK_ESCAPE && (row != MENU || is_pad(column))) { stop_waiting(USUAL); return; }
     if (is_pad(column)) return;
     if (vk == VK_SHIFT) vk = ((lp >> 16) & 0xff) == 0x36 || GetKeyState(VK_RSHIFT) < 0 ? VK_RSHIFT : VK_LSHIFT;
     else if (vk == VK_CONTROL) vk = lp & 0x1000000 ? VK_RCONTROL : VK_LCONTROL;
@@ -285,7 +310,7 @@ static void wait_for(int a, int c)
     show_cell(a, c);
     EnableWindow(clear, TRUE);
     if (is_pad(c)) { SetTimer(box, TICK, 30, 0); tick(); }
-    else say(L"Press a key. Esc cancels.");
+    else say(a == MENU ? L"Press a key." : L"Press a key. Esc cancels.");
 }
 
 /* ---------- window ---------- */
