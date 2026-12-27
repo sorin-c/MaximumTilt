@@ -632,6 +632,10 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE unused, wchar_t *line, int show)
     if (!CreateWindowExW(0, wc.lpszClassName, L"MaximumTilt",
                          WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
                          CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, 0, 0, self, 0)) return 1;
+    /* Bring every table up to date, also for playing without the launcher. One that is
+     * running can't be changed now, but starting it from here tries again. */
+    for (n = 0; n < GAMES * TABLES; n++)
+        if (table_installed(n / TABLES, n % TABLES)) prepare_table(n / TABLES, n % TABLES);
     game = !any_table(0) && any_table(1);
     load_art();
     resize(1);
