@@ -325,6 +325,16 @@ static HWND WINAPI my_FindWindowA(LPCSTR cls, LPCSTR title)
 }
 
 /* ---------- replacements for the game's full screen code ---------- */
+/* Windows cuts its older title bar style to shape with a window region. That
+ * region can outlive the title bar, and then shows only a window-sized part of
+ * the full screen picture. */
+static void drop_region(void)
+{
+    RECT r;
+    if (GetWindowRgnBox(g_hwnd, &r) == ERROR) return;       /* it has none */
+    SetWindowRgn(g_hwnd, 0, TRUE);
+    InvalidateRect(g_hwnd, 0, FALSE);
+}
 static void cover_monitor(void)
 {
     MONITORINFO mi;
@@ -333,6 +343,7 @@ static void cover_monitor(void)
     SetWindowPos(g_hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
         mi.rcMonitor.right - mi.rcMonitor.left, mi.rcMonitor.bottom - mi.rcMonitor.top,
         SWP_FRAMECHANGED | SWP_NOCOPYBITS);
+    drop_region();
 }
 static int __cdecl my_enter(void)
 {
@@ -477,6 +488,7 @@ static void open_menu(void)
 static void poll_controls(void)
 {
     static LARGE_INTEGER freq, last;
+    static DWORD lastRegion;
     static int before[ACT_COUNT], mute[ACT_COUNT], wasFront;
     LARGE_INTEGER now;
     int want[ACT_COUNT], i, front;
@@ -486,6 +498,10 @@ static void poll_controls(void)
     if ((now.QuadPart - last.QuadPart) * 500 < freq.QuadPart) return;
     last = now;
 
+    if (g_full && entered && GetTickCount() - lastRegion > 100) {
+        lastRegion = GetTickCount();
+        drop_region();                 /* Windows may set it again later */
+    }
     front = g_active && GetForegroundWindow() == g_hwnd;
     controls_read(want, front);
     if (menu_is_open()) {
