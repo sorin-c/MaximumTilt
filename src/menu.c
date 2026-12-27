@@ -191,7 +191,7 @@ static void captured(int pad, DWORD code)
     end_capture();
     switch (controls_set(action, pad, code)) {
     case SET_OK: break;
-    case SET_UNKNOWN: lstrcpyA(note, "That key can't be used."); break;
+    case SET_UNKNOWN: lstrcpyA(note, "That can't be used here."); break;
     case SET_MENU:    lstrcpyA(note, "That one opens this menu. Change that first."); break;
     default:          lstrcpyA(note, "MaximumTilt.ini could not be saved.");
     }

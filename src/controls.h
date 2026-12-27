@@ -40,6 +40,8 @@ DWORD controls_pad_down(void);
 #define PAD_DOWN    0x0002
 #define PAD_LEFT    0x0004
 #define PAD_RIGHT   0x0008
+#define PAD_START   0x0010
+#define PAD_BACK    0x0020
 #define PAD_A       0x1000
 #define PAD_B       0x2000
 #define PAD_X       0x4000

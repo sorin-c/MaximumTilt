@@ -15,7 +15,7 @@ static const char *const actionName[ACT_COUNT] = {
     "pause", "new_game", "full_screen", "music", "sound", "exit", "menu" };
 static const char *const padDefault[ACT_COUNT] = {
     "LB, LT", "RB, RT", "A", "DPadLeft", "DPadRight", "DPadUp",
-    "", "", "", "Y", "", "Back+Start", "Start" };
+    "", "", "", "Y", "", "", "Start" };
 static const char *const keyDefault[ACT_COUNT] = {
     "", "", "", "", "", "", "", "", "", "", "", "", "Esc" };
 
@@ -118,6 +118,8 @@ static void parse_list(const char *section, int action, char *s, DWORD *out, int
         else if (n < MAXBIND - 1) out[n++] = code;
     }
 }
+#define OLD_EXIT (PAD_BACK | PAD_START) /* once closed the game; the menu has Exit now */
+
 /* takes a key or button away from an action; returns 1 if it had it */
 static int drop(DWORD *list, DWORD code)
 {
@@ -136,6 +138,7 @@ static void load(const char *path)
         GetPrivateProfileStringA("gamepad", actionName[i], padDefault[i], text, sizeof text, path);
         parse_list("gamepad", i, text, pads[i], 1);
     }
+    drop(pads[ACT_EXIT], OLD_EXIT);    /* still in files made by older versions */
     /* whatever opens the menu does nothing else (older files have Start as pause) */
     for (i = 0; i < ACT_MENU; i++)
         for (j = 0; j < MAXBIND; j++) {
@@ -234,6 +237,7 @@ int controls_set(int action, int pad, DWORD code)
     char name[160];
     int i, ok = 1;
     if (code && !pad && !key_text(code, name)) return SET_UNKNOWN;
+    if (pad && action == ACT_EXIT && code == OLD_EXIT) return SET_UNKNOWN;
     if (code && action != ACT_MENU)
         for (i = 0; all[ACT_MENU][i]; i++) if (all[ACT_MENU][i] == code) return SET_MENU;
     if (!code && action == ACT_MENU)   /* there must be a way in */
