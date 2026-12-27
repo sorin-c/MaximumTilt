@@ -13,7 +13,8 @@
  *     stopped in the same instant, both of which could crash;
  *   - Full Tilt! 2's CD music plays from files (see cdmusic.c);
  *   - keyboard and XInput gamepad controls come from MaximumTilt.ini
- *     (see controls.c).
+ *     (see controls.c);
+ *   - Esc or Start opens a menu over the table (see menu.c).
  * If the EXE is not one of the builds listed below, nothing is patched.
  */
 #define WIN32_LEAN_AND_MEAN
@@ -22,6 +23,7 @@
 #include <stdlib.h>
 #include "cdmusic.h"
 #include "controls.h"
+#include "menu.h"
 
 /* ---------- DirectSound pass-through ---------- */
 static const char *const names[13] = { 0,
@@ -419,25 +421,53 @@ static void game_toggle(DWORD id)
     if (game->second) ((void (__cdecl *)(DWORD))game->toggle)(id);
     else ((void (WINAPI *)(DWORD))game->toggle)(id);
 }
-#define CMD_MUSIC  202                 /* the game's own menu commands */
-
+static HMENU gameMenu;                 /* it is taken off the window in full screen */
+static DWORD WINAPI my_CheckMenuItem(HMENU m, UINT id, UINT how)
+{
+    gameMenu = m;
+    return CheckMenuItem(m, id, how);
+}
 static int heldKey[ACT_KEYS];          /* key code we are holding down, or 0 */
 
-static void run_command(int action)
+/* what menu.c asks of the game */
+const char *game_name(void) { return game->name; }
+HWND game_window(void)      { return g_hwnd; }
+int  game_is_paused(void)   { return g_paused; }
+int  game_key(int action)   { return g_keys[action]; }
+int  game_checked(int id)
 {
-    static const WORD menu[ACT_COUNT - ACT_KEYS] = { 402, 101, 403, CMD_MUSIC, 201, 105 };
-    int id = menu[action - ACT_KEYS];
+    UINT s = gameMenu ? GetMenuState(gameMenu, id, MF_BYCOMMAND) : (UINT)-1;
+    return s != (UINT)-1 && (s & MF_CHECKED);
+}
+void game_command(int id)
+{
     if (id == CMD_MUSIC) {             /* the menu command would also pause */
         game_toggle(CMD_MUSIC);
         if (!g_music) CALL(music_off);
         else if (!g_paused) CALL(music_on);   /* otherwise resuming starts it */
     } else SendMessageA(g_hwnd, WM_COMMAND, id, 0);
 }
+static void run_command(int action)
+{
+    static const WORD menu[] = { CMD_PAUSE, CMD_NEW_GAME, CMD_FULL_SCREEN, CMD_MUSIC,
+                                 CMD_SOUNDS, CMD_EXIT };
+    game_command(menu[action - ACT_KEYS]);
+}
+/* Let go of everything first: a paused game does not notice releases. */
+static void open_menu(void)
+{
+    int i;
+    for (i = 0; i < ACT_KEYS; i++) {
+        heldKey[i] = 0;
+        SendMessageA(g_hwnd, WM_KEYUP, g_keys[i], 0);
+    }
+    menu_open();
+}
 
 static void poll_controls(void)
 {
     static LARGE_INTEGER freq, last;
-    static int before[ACT_COUNT], wasFront;
+    static int before[ACT_COUNT], mute[ACT_COUNT], wasFront;
     LARGE_INTEGER now;
     int want[ACT_COUNT], i, front;
 
@@ -448,9 +478,20 @@ static void poll_controls(void)
 
     front = g_active && GetForegroundWindow() == g_hwnd;
     controls_read(want, front);
-    if (front && wasFront)             /* once per press; these work while paused */
-        for (i = ACT_KEYS; i < ACT_COUNT; i++)
+    if (menu_is_open()) {
+        menu_poll(want, front);
+        memcpy(mute, want, sizeof mute);
+        memcpy(before, want, sizeof before);
+        wasFront = front;
+        return;
+    }
+    for (i = 0; i < ACT_COUNT; i++)    /* held since the menu was open: not for the game */
+        if (!want[i]) mute[i] = 0; else if (mute[i]) want[i] = 0;
+    if (front && wasFront) {           /* once per press; these work while paused */
+        if (want[ACT_MENU] && !before[ACT_MENU]) open_menu();
+        else for (i = ACT_KEYS; i < ACT_MENU; i++)
             if (want[i] && !before[i]) run_command(i);
+    }
     memcpy(before, want, sizeof before);
     wasFront = front;
 
@@ -476,11 +517,17 @@ static LRESULT WINAPI my_DispatchMessageA(const MSG *m)
     if (m->hwnd == g_hwnd && m->hwnd && (m->message == WM_KEYDOWN || m->message == WM_KEYUP ||
         m->message == WM_SYSKEYDOWN || m->message == WM_SYSKEYUP)) {
         int i;
+        if (menu_takes_key(m)) return 0;
         if (controls_uses_key(m->wParam, m->lParam)) return 0;
         for (i = 0; i < ACT_KEYS; i++)
             if (controls_moved(i) && (int)m->wParam == g_keys[i]) return 0;
     }
     return DispatchMessageA(m);
+}
+/* The game's shortcuts wait while the menu is open. */
+static int WINAPI my_TranslateAcceleratorA(HWND h, HACCEL a, MSG *m)
+{
+    return menu_is_open() ? 0 : TranslateAcceleratorA(h, a, m);
 }
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *e);
 static int __cdecl my_pump(void)
@@ -610,7 +657,8 @@ static void install(HINSTANCE self)
     static const struct { const char *name; void *to; } hook[] = {
         { "StretchDIBits", my_StretchDIBits }, { "FindWindowA", my_FindWindowA },
         { "DrawTextA", my_DrawTextA }, { "ReleaseDC", my_ReleaseDC },
-        { "DispatchMessageA", my_DispatchMessageA },
+        { "DispatchMessageA", my_DispatchMessageA }, { "CheckMenuItem", my_CheckMenuItem },
+        { "TranslateAcceleratorA", my_TranslateAcceleratorA },
         { "midiOutPrepareHeader", my_midiOutPrepareHeader } };
     enum { HOOKS = sizeof hook / sizeof *hook };
     BYTE *b = (BYTE *)GetModuleHandleA(0);

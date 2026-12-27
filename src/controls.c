@@ -12,10 +12,12 @@
 
 static const char *const actionName[ACT_COUNT] = {
     "left_flipper", "right_flipper", "plunger", "nudge_left", "nudge_right", "nudge_up",
-    "pause", "new_game", "full_screen", "music", "sound", "exit" };
+    "pause", "new_game", "full_screen", "music", "sound", "exit", "menu" };
 static const char *const padDefault[ACT_COUNT] = {
     "LB, LT", "RB, RT", "A", "DPadLeft", "DPadRight", "DPadUp",
-    "Start", "", "", "Y", "", "Back+Start" };
+    "", "", "", "Y", "", "Back+Start", "Start" };
+static const char *const keyDefault[ACT_COUNT] = {
+    "", "", "", "", "", "", "", "", "", "", "", "", "Esc" };
 
 typedef struct { const char *name; DWORD code; } Name;
 static const Name keyName[] = {
@@ -32,16 +34,9 @@ static const Name keyName[] = {
     { "NumPlus", VK_ADD }, { "NumMinus", VK_SUBTRACT }, { "NumMultiply", VK_MULTIPLY },
     { "NumDivide", VK_DIVIDE }, { "NumPeriod", VK_DECIMAL }, { 0, 0 } };
 
-/* XInput's own button bits, then ours for the triggers and left stick */
-#define PAD_LT      0x010000
-#define PAD_RT      0x020000
-#define PAD_SLEFT   0x040000
-#define PAD_SRIGHT  0x080000
-#define PAD_SUP     0x100000
-#define PAD_SDOWN   0x200000
 static const Name padName[] = {
     { "DPadUp", 0x0001 }, { "DPadDown", 0x0002 }, { "DPadLeft", 0x0004 },
-    { "DPadRight", 0x0008 }, { "Start", 0x0010 }, { "Back", 0x0020 },
+    { "DPadRight", 0x0008 }, { "Back", 0x0020 }, { "Start", 0x0010 },
     { "LStick", 0x0040 }, { "RStick", 0x0080 }, { "LB", 0x0100 }, { "RB", 0x0200 },
     { "A", 0x1000 }, { "B", 0x2000 }, { "X", 0x4000 }, { "Y", 0x8000 },
     { "LT", PAD_LT }, { "RT", PAD_RT }, { "StickLeft", PAD_SLEFT },
@@ -123,16 +118,30 @@ static void parse_list(const char *section, int action, char *s, DWORD *out, int
         else if (n < MAXBIND - 1) out[n++] = code;
     }
 }
+/* takes a key or button away from an action; returns 1 if it had it */
+static int drop(DWORD *list, DWORD code)
+{
+    int i, n = 0, had = 0;
+    for (i = 0; list[i]; i++) if (list[i] == code) had = 1; else list[n++] = list[i];
+    while (n < MAXBIND) list[n++] = 0;
+    return had;
+}
 static void load(const char *path)
 {
     char text[256];
-    int i;
+    int i, j;
     for (i = 0; i < ACT_COUNT; i++) {
-        GetPrivateProfileStringA("keyboard", actionName[i], "", text, sizeof text, path);
+        GetPrivateProfileStringA("keyboard", actionName[i], keyDefault[i], text, sizeof text, path);
         parse_list("keyboard", i, text, keys[i], 0);
         GetPrivateProfileStringA("gamepad", actionName[i], padDefault[i], text, sizeof text, path);
         parse_list("gamepad", i, text, pads[i], 1);
     }
+    /* whatever opens the menu does nothing else (older files have Start as pause) */
+    for (i = 0; i < ACT_MENU; i++)
+        for (j = 0; j < MAXBIND; j++) {
+            if (keys[ACT_MENU][j]) drop(keys[i], keys[ACT_MENU][j]);
+            if (pads[ACT_MENU][j]) drop(pads[i], pads[ACT_MENU][j]);
+        }
 }
 static int find_file(char *path, FILETIME *when)
 {
@@ -173,14 +182,104 @@ void controls_init(HINSTANCE self)
     else p[1] = 0;
 }
 
+/* ---------- changes made in the menu ---------- */
+static int key_text(DWORD vk, char *out)   /* the name used in the settings file */
+{
+    const Name *k;
+    if ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9')) wsprintfA(out, "%c", (char)vk);
+    else if (vk >= VK_F1 && vk <= VK_F24) wsprintfA(out, "F%d", (int)(vk - VK_F1 + 1));
+    else if (vk >= VK_NUMPAD0 && vk <= VK_NUMPAD9) wsprintfA(out, "Num%d", (int)(vk - VK_NUMPAD0));
+    else {
+        for (k = keyName; k->name && k->code != vk; k++) ;
+        if (!k->name) return 0;
+        lstrcpyA(out, k->name);
+    }
+    return 1;
+}
+static void pad_text(DWORD mask, char *out)
+{
+    const Name *b;
+    *out = 0;
+    for (b = padName; b->name; b++)
+        if (mask & b->code) { if (*out) lstrcatA(out, "+"); lstrcatA(out, b->name); }
+}
+static void list_text(int action, int pad, char *out, int size)
+{
+    const DWORD *l = pad ? pads[action] : keys[action];
+    char one[160];
+    *out = 0;
+    for (; *l; l++) {
+        if (pad) pad_text(*l, one); else if (!key_text(*l, one)) continue;
+        if (lstrlenA(out) + lstrlenA(one) + 3 > size) return;
+        if (*out) lstrcatA(out, ", ");
+        lstrcatA(out, one);
+    }
+}
+static int save(int action, int pad, const char *text)
+{
+    char path[MAX_PATH + 32];
+    FILETIME when;
+    if (!find_file(path, &when)) wsprintfA(path, "%sMaximumTilt.ini", folder);
+    return WritePrivateProfileStringA(pad ? "gamepad" : "keyboard", actionName[action], text, path);
+}
+static int save_list(int action, int pad)
+{
+    char text[256];
+    list_text(action, pad, text, sizeof text);
+    return save(action, pad, text);
+}
+int controls_set(int action, int pad, DWORD code)
+{
+    DWORD (*all)[MAXBIND] = pad ? pads : keys;
+    char name[160];
+    int i, ok = 1;
+    if (code && !pad && !key_text(code, name)) return SET_UNKNOWN;
+    if (code && action != ACT_MENU)
+        for (i = 0; all[ACT_MENU][i]; i++) if (all[ACT_MENU][i] == code) return SET_MENU;
+    if (!code && action == ACT_MENU)   /* there must be a way in */
+        code = pad ? parse_pad(lstrcpyA(name, padDefault[action])) : parse_key(keyDefault[action]);
+    for (i = 0; i < ACT_COUNT && code; i++)          /* one job each */
+        if (i != action && drop(all[i], code)) ok &= save_list(i, pad);
+    memset(all[action], 0, sizeof all[action]);
+    all[action][0] = code;
+    ok &= save_list(action, pad);
+    return ok ? SET_OK : SET_NOT_SAVED;
+}
+int controls_reset(void)
+{
+    char path[MAX_PATH + 32];
+    FILETIME when;
+    int i, ok = 1;
+    for (i = 0; i < ACT_COUNT; i++)
+        ok &= save(i, 0, keyDefault[i]) && save(i, 1, padDefault[i]);
+    if (find_file(path, &when)) load(path);
+    return ok;
+}
+void controls_text(int action, int pad, int gameKey, char *out, int size)
+{
+    int i, j;
+    list_text(action, pad, out, size);
+    if (*out) return;
+    lstrcpyA(out, "-");
+    if (pad || !gameKey) return;
+    for (i = 0; i < ACT_COUNT; i++)    /* the settings file has given it another job */
+        for (j = 0; keys[i][j]; j++) if (keys[i][j] == (DWORD)gameKey) return;
+    if (!key_text(gameKey, out) &&
+        !GetKeyNameTextA(MapVirtualKeyA(gameKey, 0) << 16, out, size)) lstrcpyA(out, "?");
+}
+
 /* ---------- keyboard ---------- */
+DWORD controls_side_key(WPARAM vk, LPARAM lp)
+{
+    if (vk == VK_SHIFT) return ((lp >> 16) & 0xff) == 0x36 ? VK_RSHIFT : VK_LSHIFT;
+    if (vk == VK_CONTROL) return lp & 0x1000000 ? VK_RCONTROL : VK_LCONTROL;
+    if (vk == VK_MENU) return lp & 0x1000000 ? VK_RMENU : VK_LMENU;
+    return vk;
+}
 int controls_uses_key(WPARAM wp, LPARAM lp)
 {
-    DWORD vk = wp;
+    DWORD vk = controls_side_key(wp, lp);
     int i, j;
-    if (vk == VK_SHIFT) vk = ((lp >> 16) & 0xff) == 0x36 ? VK_RSHIFT : VK_LSHIFT;
-    else if (vk == VK_CONTROL) vk = lp & 0x1000000 ? VK_RCONTROL : VK_LCONTROL;
-    else if (vk == VK_MENU) vk = lp & 0x1000000 ? VK_RMENU : VK_LMENU;
     for (i = 0; i < ACT_COUNT; i++)
         for (j = 0; keys[i][j]; j++) if (keys[i][j] == vk) return 1;
     return 0;
@@ -198,8 +297,10 @@ typedef DWORD (WINAPI *GetStateFn)(DWORD, PadState *);
 
 static GetStateFn getState;
 static int padSlot = -1;               /* controller in use, or -1 */
+static DWORD padDown;
 
 int controls_pad_present(void) { return padSlot >= 0; }
+DWORD controls_pad_down(void) { return padDown; }
 
 static void find_xinput(void)
 {
@@ -262,6 +363,7 @@ void controls_read(int held[ACT_COUNT], int front)
     else if (!padSeen) {               /* ignore buttons already down at first sight */
         if (down) down = 0; else padSeen = 1;
     }
+    padDown = down;
     for (i = 0; i < ACT_COUNT; i++) {
         held[i] = 0;
         for (j = 0; front && keys[i][j]; j++)

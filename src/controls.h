@@ -10,6 +10,7 @@ enum {
     ACT_KEYS,
     /* menu commands, run once per press */
     ACT_PAUSE = ACT_KEYS, ACT_NEW_GAME, ACT_FULL_SCREEN, ACT_MUSIC, ACT_SOUND, ACT_EXIT,
+    ACT_MENU,
     ACT_COUNT
 };
 
@@ -21,5 +22,32 @@ int  controls_uses_key(WPARAM wp, LPARAM lp);
 /* Does the settings file give this action its own keys? */
 int  controls_moved(int action);
 int  controls_pad_present(void);
+
+/* For the in-game menu. Codes are virtual keys or PAD_ masks. */
+enum { SET_OK, SET_UNKNOWN, SET_MENU, SET_NOT_SAVED };
+/* Gives an action one key or button (0: none), saving it to the settings file. */
+int  controls_set(int action, int pad, DWORD code);
+int  controls_reset(void);
+/* An action's keys or buttons as text; gameKey is what the game itself uses. */
+void controls_text(int action, int pad, int gameKey, char *out, int size);
+/* The virtual key of a key message, telling left and right Shift, Ctrl and Alt apart. */
+DWORD controls_side_key(WPARAM wp, LPARAM lp);
+/* Every button held now. */
+DWORD controls_pad_down(void);
+
+/* XInput's own button bits, then ours for the triggers and left stick */
+#define PAD_UP      0x0001
+#define PAD_DOWN    0x0002
+#define PAD_LEFT    0x0004
+#define PAD_RIGHT   0x0008
+#define PAD_A       0x1000
+#define PAD_B       0x2000
+#define PAD_X       0x4000
+#define PAD_LT      0x010000
+#define PAD_RT      0x020000
+#define PAD_SLEFT   0x040000
+#define PAD_SRIGHT  0x080000
+#define PAD_SUP     0x100000
+#define PAD_SDOWN   0x200000
 
 #endif
