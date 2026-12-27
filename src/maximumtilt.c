@@ -14,6 +14,7 @@
  *   - Full Tilt! 2's CD music plays from files (see cdmusic.c);
  *   - keyboard and XInput gamepad controls come from MaximumTilt.ini
  *     (see controls.c);
+ *   - the table opens at once, without the logo video;
  *   - Esc or Start opens a menu over the table (see menu.c).
  * If the EXE is not one of the builds listed below, nothing is patched.
  */
@@ -66,6 +67,7 @@ typedef struct {
     /* data */
     DWORD hwnd, rect, view, keys, music;
     DWORD palette, full, repaint, noinput, paused, active;
+    DWORD nomovie;                     /* set by the game's own -nomovie switch */
     /* functions */
     DWORD enter, leave, offsets, paint, displaychange, mouse;
     DWORD draw_all, pump, joystick, toggle, music_on, music_off;
@@ -81,33 +83,33 @@ typedef struct {
 static const Game games[] = {
     { "Space Cadet", 0x314bd270, 0x2b893, 0,
       0x432008, 0x432030, 0x432900, 0x432f54, 0x432f24,
-      0x433540, 0x43622c, 0x436234, 0x432810, 0x437750, 0x437778,
+      0x433540, 0x43622c, 0x436234, 0x432810, 0x437750, 0x437778, 0x43776c,
       FT1_CODE },
     { "Dragon's Keep", 0x314bd33c, 0x2d083, 0,
       0x434008, 0x434030, 0x434900, 0x434f74, 0x434f44,
-      0x435560, 0x43822c, 0x438234, 0x434810, 0x439750, 0x439778,
+      0x435560, 0x43822c, 0x438234, 0x434810, 0x439750, 0x439778, 0x43976c,
       FT1_CODE },
     { "Skulduggery", 0x314bd2e6, 0x2e8c3, 0,
       0x435008, 0x435030, 0x435900, 0x435fe4, 0x435fb4,
-      0x4365d0, 0x43922c, 0x439234, 0x435810, 0x43a750, 0x43a778,
+      0x4365d0, 0x43922c, 0x439234, 0x435810, 0x43a750, 0x43a778, 0x43a76c,
       FT1_CODE },
     { "Alien Daze", 0xa2092159, 0x1000, 1,
       0x447654, 0x447624, 0x4488d8, 0x448570, 0x448544,
-      0x44765c, 0x43d64c, 0x43d654, 0x448740, 0x440b18, 0x440b44,
+      0x44765c, 0x43d64c, 0x43d654, 0x448740, 0x440b18, 0x440b44, 0x440b38,
       0x40be84, 0x40bfac, 0x40bd04, 0x40c338, 0x40c0dc, 0x40c45c,
       0x426d30, 0x42b274, 0x40db0c, 0x4155fc, 0x4034f0, 0x4034d0,
       0x40bdfb, 0x426869, 0x42aab2, 0x42aac3,
       0x42adff, 0x42bc8a, 0x42bda0, 0x4156c4 },
     { "Captain Hero", 0x9f1a2159, 0x1000, 1,
       0x44a39c, 0x44a36c, 0x44b620, 0x44b2b8, 0x44b28c,
-      0x44a3a4, 0x444934, 0x44493c, 0x44b488, 0x447e08, 0x447e34,
+      0x44a3a4, 0x444934, 0x44493c, 0x44b488, 0x447e08, 0x447e34, 0x447e28,
       0x414238, 0x414360, 0x4140b8, 0x4146ec, 0x414490, 0x414810,
       0x42f0c8, 0x43360c, 0x415ec0, 0x41d9b0, 0x40ca74, 0x40ca54,
       0x4141af, 0x42ec01, 0x432e4a, 0x432e5b,
       0x433197, 0x434022, 0x434138, 0x41da78 },
     { "Mad Scientist", 0x9d092159, 0x1000, 1,
       0x4493dc, 0x4493ac, 0x44a660, 0x44a2f8, 0x44a2cc,
-      0x4493e4, 0x43e64c, 0x43e654, 0x44a4c8, 0x441a70, 0x441a9c,
+      0x4493e4, 0x43e64c, 0x43e654, 0x44a4c8, 0x441a70, 0x441a9c, 0x441a90,
       0x40bef8, 0x40c020, 0x40bd78, 0x40c3ac, 0x40c150, 0x40c4d0,
       0x426e04, 0x42b364, 0x40db80, 0x4156c0, 0x40401c, 0x403ffc,
       0x40be6f, 0x42693d, 0x42aba2, 0x42abb3,
@@ -130,6 +132,7 @@ static const Game *game;
 #define g_noinput  G(int,  game->noinput)
 #define g_paused   G(int,  game->paused)
 #define g_active   G(int,  game->active)
+#define g_nomovie  G(int,  game->nomovie)
 
 /* calling the game's own functions; all but toggle and mouse take nothing */
 #define CALL(f)    (((int (__cdecl *)(void))game->f)())
@@ -530,13 +533,14 @@ static int WINAPI my_TranslateAcceleratorA(HWND h, HACCEL a, MSG *m)
     return menu_is_open() ? 0 : TranslateAcceleratorA(h, a, m);
 }
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *e);
+static void remember_music(void);
 static int __cdecl my_pump(void)
 {
     static int ready;
     int running;
     if (!ready) { ready = 1; SetUnhandledExceptionFilter(crash_filter); }
     running = CALL(pump);
-    if (running) poll_controls();
+    if (running) { poll_controls(); remember_music(); }
     return running;
 }
 /* The old joystick option would read the same pad and fight over the buttons. */
@@ -558,6 +562,21 @@ static UINT WINAPI my_midiOutPrepareHeader(HANDLE h, DWORD *hdr, UINT size)
     if (hdr && size == 64 && !(hdr[4] & 2 /* MHDR_PREPARED */))
         memset(hdr + 4, 0, 12 * sizeof(DWORD));
     return real_prepare(h, hdr, size);
+}
+
+/* The games save this option only when closed normally; save it when it changes. */
+static void remember_music(void)
+{
+    static int saved = -1;
+    DWORD now = g_music != 0;
+    HKEY k;
+    if (saved != (int)now && saved >= 0 &&
+        !RegOpenKeyExA(HKEY_CURRENT_USER, game->second ? "Software\\Maxis\\FullTilt2" :
+                       "Software\\Cinematronics\\Pinball", 0, KEY_SET_VALUE, &k)) {
+        RegSetValueExA(k, "Music", 0, REG_DWORD, (BYTE *)&now, sizeof now);
+        RegCloseKey(k);
+    }
+    saved = now;
 }
 
 /* Called where switching the music option on would start playing. Ctrl+M and
@@ -652,6 +671,15 @@ static LONG WINAPI my_RegSetValueExA(HKEY k, LPCSTR name, DWORD r, DWORD type, c
     return RegSetValueExA(k, name, r, type, data, size);
 }
 
+/* Straight to the table: no logo video, and none of the first game's two seconds
+ * of waiting once the table is on the screen. */
+static void skip_intro(void)
+{
+    static const BYTE wait[] = { 0x3d, 0xd0, 0x07, 0, 0 };       /* cmp eax, 2000 */
+    static const DWORD none = 0;
+    g_nomovie = 1;
+    if (!game->second && !memcmp((void *)0x4221d0, wait, sizeof wait)) poke(0x4221d1, &none, 4);
+}
 static void install(HINSTANCE self)
 {
     static const struct { const char *name; void *to; } hook[] = {
@@ -678,6 +706,7 @@ static void install(HINSTANCE self)
         (g->at_offsets2 && !is_call(g->at_offsets2, g->offsets))) return;
     for (i = 0; i < HOOKS; i++) if (!import_slot(hook[i].name)) return;
     controls_init(self);
+    skip_intro();
     branch(g->enter, 0xE9, my_enter);
     branch(g->leave, 0xE9, my_leave);
     branch(g->at_offsets, 0xE8, my_offsets);

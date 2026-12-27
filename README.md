@@ -16,7 +16,7 @@ You need the 32-bit Windows 95 version of a game: `WIN95\FULLTILT` on the Full T
 1. Copy that folder to your hard drive.
 2. Copy `DSOUND.dll` into each table's folder (`CADET`, `DRAGON`, `PIRATE`, or `ALIEN`, `HERO`, `MAD`).
 3. Copy `MaximumTilt.ini` into the folder that holds those.
-4. Run a table's EXE. Music is off until you turn it on in the menu or with Ctrl+M.
+4. Run a table's EXE. The logo video is skipped. Music is off until you turn it on in the menu or with Ctrl+M; after that it stays on for all three tables of that game.
 
 The game's own files are never changed; to undo everything, delete `DSOUND.dll`.
 
