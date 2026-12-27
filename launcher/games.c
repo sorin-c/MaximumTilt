@@ -104,6 +104,12 @@ void settings_path(int g, wchar_t *out)
     wchar_t p[MAX_PATH];
     game_path(g, p);
     join(out, p, L"MaximumTilt.ini");
+    if (!exists(out)) {                /* start with the controls chosen for the other game */
+        wchar_t q[MAX_PATH];
+        game_path(!g, p);
+        join(q, p, L"MaximumTilt.ini");
+        if (CopyFileW(q, out, TRUE)) return;
+    }
     put_resource(2, out, 0);           /* never replaces the player's settings */
 }
 int prepare_table(int g, int t)

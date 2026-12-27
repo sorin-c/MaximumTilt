@@ -4,6 +4,7 @@
  * The pictures are the original selector's, read from the player's installed copy. */
 #define COBJMACROS
 #include "games.h"
+#include "controls_window.h"
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -22,7 +23,7 @@ enum { ID_PLAY = 1, ID_TILE = 100, ID_GAME = 110, ID_ADD = 120, ID_CONTROLS, ID_
 #define WM_PLAYED    (WM_APP + 2)
 
 static HWND win, tile[TABLES], tab[GAMES], play, add, controls, pickFile, pickFolder, cancel, bar;
-static HFONT font, bold, big, small_;
+static HFONT font, bold, big;
 static HBITMAP art[GAMES], pic[GAMES][TABLES];          /* original size, 32-bit */
 static HBITMAP back, tileBack[TABLES];                  /* scaled, for the current page */
 static int game, chosen, hot = -1, installing, playing;
@@ -34,6 +35,14 @@ static wchar_t picked[MAX_PATH];
 
 static int px(int n) { return MulDiv(n, dpi, 96); }
 static int any_table(int g) { int t; for (t = 0; t < TABLES; t++) if (table_installed(g, t)) return 1; return 0; }
+
+/* Nothing left to add: all six tables, and the CD music */
+static int have_everything(void)
+{
+    int g, t;
+    for (g = 0; g < GAMES; g++) for (t = 0; t < TABLES; t++) if (!table_installed(g, t)) return 0;
+    return music_installed() > 0;
+}
 
 /* ---------- pictures ---------- */
 static HBITMAP new_bitmap(int w, int h, DWORD **bits)
@@ -183,7 +192,7 @@ static void layout(void)
     EnableWindow(play, ready);
     x -= px(8) + px(92);         place(controls, x, y, px(92), px(32), 1);
     EnableWindow(controls, ready);
-    x -= px(8) + px(130);        place(add, x, y, px(130), px(32), 1);
+    x -= px(8) + px(130);        place(add, x, y, px(130), px(32), !have_everything());
     EnableWindow(add, !installing);
     place(pickFile, artW / 2 - px(210), artH / 2 + px(20), px(204), px(36), !ready && !installing);
     place(pickFolder, artW / 2 + px(6), artH / 2 + px(20), px(204), px(36), !ready && !installing);
@@ -214,13 +223,13 @@ static void resize(int centre)
     MONITORINFO m;
     RECT r = { 0, 0, 0, 0 };
     HWND all[] = { tile[0], tile[1], tile[2], tab[0], tab[1], play, add, controls, pickFile, pickFolder, cancel };
-    HFONT old[4] = { font, bold, big, small_ };
+    HFONT old[3] = { font, bold, big };
     int i, w, h, frameW, frameH;
     dpi = window_dpi();
     font = make_font(10, FW_NORMAL); bold = make_font(10, FW_SEMIBOLD);
-    big = make_font(20, FW_SEMIBOLD); small_ = make_font(9, FW_NORMAL);
+    big = make_font(20, FW_SEMIBOLD);
     for (i = 0; i < 11; i++) SendMessageW(all[i], WM_SETFONT, (WPARAM)(all[i] == play ? bold : font), TRUE);
-    for (i = 0; i < 4; i++) if (old[i]) DeleteObject(old[i]);
+    for (i = 0; i < 3; i++) if (old[i]) DeleteObject(old[i]);
     m.cbSize = sizeof m;
     GetMonitorInfoW(MonitorFromWindow(win, MONITOR_DEFAULTTONEAREST), &m);
     AdjustWindowRect(&r, GetWindowLongW(win, GWL_STYLE), FALSE);
@@ -266,10 +275,8 @@ static void paint(HDC dc)
         }
     }
     if (page_ready()) {
-        text(dc, bold, GetSysColor(COLOR_BTNTEXT), x, artH + px(9), w, px(20), DT_LEFT | DT_END_ELLIPSIS | DT_SINGLELINE,
+        text(dc, bold, GetSysColor(COLOR_BTNTEXT), x, artH, w, barH, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS | DT_SINGLELINE,
              games[game].table[chosen].name);
-        text(dc, small_, GetSysColor(COLOR_BTNTEXT), x, artH + px(28), w, px(18), DT_LEFT | DT_END_ELLIPSIS | DT_SINGLELINE,
-             L"Press Ctrl+M in a table for music");
     } else if (installing) {
         wchar_t s[160];
         EnterCriticalSection(&job.lock);
@@ -431,7 +438,9 @@ static void start_table(void)
 /* ---------- window ---------- */
 static void select_table(int t)
 {
+    int i;
     chosen = t;
+    for (i = 0; i < TABLES; i++) InvalidateRect(tile[i], 0, FALSE);    /* the window's own repaint skips them */
     SetFocus(tile[t]);
     InvalidateRect(win, 0, FALSE);
 }
@@ -480,9 +489,18 @@ static void create_children(void)
     bar = child(PROGRESS_CLASSW, L"", 0, 0);
     SendMessageW(bar, PBM_SETRANGE32, 0, 1000);
 }
+/* One set of controls for all the tables; what the current game has is shown. */
+static void open_controls(void)
+{
+    wchar_t p[GAMES][MAX_PATH];
+    int g, n = 1;
+    settings_path(game, p[0]);
+    for (g = 0; g < GAMES; g++) if (g != game && any_table(g)) settings_path(g, p[n++]);
+    controls_window(win, p, n);
+    SetFocus(tile[chosen]);
+}
 static void command(int id, int code)
 {
-    wchar_t p[MAX_PATH];
     if (id >= ID_TILE && id < ID_TILE + TABLES) {
         if (code == BN_CLICKED || code == BN_DOUBLECLICKED) select_table(id - ID_TILE);
         if (code == BN_DOUBLECLICKED) start_table();
@@ -496,10 +514,7 @@ static void command(int id, int code)
     case ID_FILE: choose(0); break;
     case ID_FOLDER: choose(1); break;
     case ID_CANCEL: if (installing) { job.cancel = 1; EnableWindow(cancel, FALSE); } break;
-    case ID_CONTROLS:
-        settings_path(game, p);
-        ShellExecuteW(win, 0, L"notepad.exe", p, 0, SW_SHOWNORMAL);
-        break;
+    case ID_CONTROLS: open_controls(); break;
     }
 }
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)

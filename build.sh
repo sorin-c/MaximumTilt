@@ -14,7 +14,7 @@ RC=${RC:-i686-w64-mingw32-windres}
 $RC -I launcher launcher/launcher.rc build/launcher.o
 ${CC:-i686-w64-mingw32-gcc} -O2 -Wall -static -s -municode -mwindows -DUNICODE -D_UNICODE \
     -D_WIN32_WINNT=0x0601 -DMINIZ_NO_ARCHIVE_WRITING_APIS -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES \
-    -o build/MaximumTilt.exe launcher/main.c launcher/games.c launcher/source.c \
+    -o build/MaximumTilt.exe launcher/main.c launcher/controls_window.c launcher/games.c launcher/source.c \
     third_party/miniz/miniz.c build/launcher.o \
     -lcomctl32 -lole32 -luuid -lshell32 -lgdi32 -luser32
 rm build/launcher.o
