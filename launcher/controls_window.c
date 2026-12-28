@@ -385,7 +385,7 @@ static void command(int id)
     for (i = 0; i < files; i++) ok &= store(file[i]);
     if (ok) close_box();
     else MessageBoxW(box, L"The controls could not be saved. Check that MaximumTilt.ini in the game's folder "
-                          L"is not read-only.", L"MaximumTilt", MB_ICONWARNING);
+                          L"is not read-only.", L"Maximum Tilt!", MB_ICONWARNING);
 }
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {

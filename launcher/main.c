@@ -342,7 +342,7 @@ static void installed(int ok)
     for (g = GAMES - 1; g >= 0; g--) if (found.tables[g] && !(had && found.tables[game])) { game = g; chosen = 0; }
     layout();
     if (job.cancel) return;
-    if (!ok || problem) { MessageBoxW(win, job.error[0] ? job.error : L"The installation could not be started.", L"MaximumTilt", MB_ICONWARNING); return; }
+    if (!ok || problem) { MessageBoxW(win, job.error[0] ? job.error : L"The installation could not be started.", L"Maximum Tilt!", MB_ICONWARNING); return; }
     if (found.tables[1] && !found.music && !music_installed())
         wcscat(s, L"Full Tilt! 2 is installed, but this copy doesn't include the CD music, so the tables "
                   L"will use their simpler MIDI music.\n\nTo add it, choose a CD image that has a .cue file.\n\n");
@@ -352,9 +352,9 @@ static void installed(int ok)
             wcscat(s, L": not all three tables were in this copy.\n\n");
         }
     if (found.strange)
-        wcscat(s, L"This is a different version from the ones MaximumTilt was made for. The tables were "
+        wcscat(s, L"This is a different version from the ones Maximum Tilt! was made for. The tables were "
                   L"installed, but full screen, controls and other fixes may not work in them.\n\n");
-    if (s[0]) MessageBoxW(win, s, L"MaximumTilt", MB_ICONINFORMATION);
+    if (s[0]) MessageBoxW(win, s, L"Maximum Tilt!", MB_ICONINFORMATION);
 }
 static void choose(int folder)
 {
@@ -417,8 +417,8 @@ static void start_table(void)
     HANDLE h;
     if (!page_ready() || playing || !table_installed(game, chosen)) return;
     if (!prepare_table(game, chosen)) {
-        MessageBoxW(win, L"MaximumTilt could not update its files in the table's folder.\n\n"
-                         L"If the table is already running, close it and try again.", L"MaximumTilt", MB_ICONWARNING);
+        MessageBoxW(win, L"Maximum Tilt! could not update its files in the table's folder.\n\n"
+                         L"If the table is already running, close it and try again.", L"Maximum Tilt!", MB_ICONWARNING);
         return;
     }
     table_path(game, chosen, dir);
@@ -429,7 +429,7 @@ static void start_table(void)
         FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, 0, GetLastError(), 0, why, 256, 0);
         _snwprintf(s, 600, L"%ls could not be started.\n\n%ls", games[game].table[chosen].name, why);
         s[599] = 0;
-        MessageBoxW(win, s, L"MaximumTilt", MB_ICONWARNING);
+        MessageBoxW(win, s, L"Maximum Tilt!", MB_ICONWARNING);
         return;
     }
     CloseHandle(pi.hThread);
@@ -670,7 +670,7 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE unused, wchar_t *line, int show)
     wc.hCursor = LoadCursorW(0, (LPCWSTR)IDC_ARROW);
     wc.hIcon = LoadIconW(self, MAKEINTRESOURCEW(1));
     RegisterClassW(&wc);
-    if (!CreateWindowExW(0, wc.lpszClassName, L"MaximumTilt",
+    if (!CreateWindowExW(0, wc.lpszClassName, L"Maximum Tilt!",
                          WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
                          CW_USEDEFAULT, CW_USEDEFAULT, 100, 100, 0, 0, self, 0)) return 1;
     /* Bring every table up to date, also for playing without the launcher. One that is

@@ -12,6 +12,7 @@
  *   - MIDI music plays from a thread of its own, so that switching it does not
  *     hold up the game (see midi.c);
  *   - Full Tilt! 2's CD music plays from files (see cdmusic.c);
+ *   - switching the music does not pause the game;
  *   - keyboard and XInput gamepad controls come from MaximumTilt.ini
  *     (see controls.c);
  *   - the table opens at once, without the logo video;
@@ -469,6 +470,14 @@ void game_command(int id)
         else if (!g_paused) CALL(music_on);   /* otherwise resuming starts it */
     } else SendMessageA(g_hwnd, WM_COMMAND, id, 0);
 }
+/* Ctrl+M and the Music item on the game's own menu bar arrive here too, and the
+ * game would pause after switching. */
+static WNDPROC gameProc;
+static LRESULT CALLBACK my_window(HWND h, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_COMMAND && LOWORD(wp) == CMD_MUSIC) { game_command(CMD_MUSIC); return 0; }
+    return CallWindowProcA(gameProc, h, m, wp, lp);
+}
 static void run_command(int action)
 {
     static const WORD menu[] = { CMD_PAUSE, CMD_NEW_GAME, CMD_FULL_SCREEN, CMD_MUSIC,
@@ -563,6 +572,8 @@ static int __cdecl my_pump(void)
     static int ready;
     int running;
     if (!ready) { ready = 1; SetUnhandledExceptionFilter(crash_filter); }
+    if (!gameProc && g_hwnd)
+        gameProc = (WNDPROC)SetWindowLongA(g_hwnd, GWL_WNDPROC, (LONG)my_window);
     running = CALL(pump);
     if (running) { poll_controls(); remember_music(); }
     else midi_leaving();
@@ -590,9 +601,8 @@ static void remember_music(void)
     saved = now;
 }
 
-/* Called where switching the music option on would start playing. Ctrl+M and
- * the menu pause the game straight afterwards, so the original opened, filled,
- * reset and closed the MIDI stream in one go. Resuming starts it anyway. */
+/* Called where switching the music option on would start playing. game_command
+ * starts it instead, and not while the game is paused. */
 static void __cdecl my_music_option(void) { }
 
 /* ---------- crash report: written to MaximumTilt-crash.txt only if the game dies ---------- */

@@ -479,7 +479,7 @@ int install_from(Job *j, const wchar_t *path, Found *f)
     if (!(a & FILE_ATTRIBUTE_DIRECTORY)) {
         const wchar_t *b = base_name(path);
         if (!is_image(path) && !has_ext(path, L".zip") && !has_ext(path, L".cue"))
-            return job_error(j, L"MaximumTilt can't read %ls.\n\nChoose a .zip, .iso, .img, .bin or .cue file, "
+            return job_error(j, L"Maximum Tilt! can't read %ls.\n\nChoose a .zip, .iso, .img, .bin or .cue file, "
                                 L"or a folder with the game in it.", b);
         folder[b - path] = 0;
         if (!(s = source_folder(folder, 0))) return job_error(j, L"Could not open %ls.", path);
