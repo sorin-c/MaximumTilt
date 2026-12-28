@@ -9,10 +9,11 @@
 #include <string.h>
 #include "menu.h"
 
-enum { PAGE_MAIN, PAGE_CONTROLS };
+enum { PAGE_MAIN, PAGE_CONTROLS, PAGE_SCORES };
 enum { ROW_RESUME, ROW_NEW, ROW_PLAYERS, ROW_FULL, ROW_SOUNDS, ROW_MUSIC, ROW_CONTROLS,
        ROW_SCORES, ROW_EXIT, MAIN_ROWS };
 enum { ROW_RESET = ACT_COUNT, ROW_BACK, CONTROL_ROWS };
+enum { ROW_CLEAR, ROW_SCORES_BACK, SCORE_ROWS };
 static const char *const mainText[MAIN_ROWS] = {
     "Resume", "New game", "Players", "Full screen", "Sounds", "Music", "Controls",
     "High scores", "Exit" };
@@ -26,6 +27,8 @@ static const char *const actionText[ACT_COUNT] = {
 #define COL_CELL    RGB(74, 128, 220)
 #define COL_TEXT    RGB(240, 242, 248)
 #define COL_DIM     RGB(158, 166, 186)
+#define COL_STRIPE  RGB(28, 31, 43)
+#define COL_FIRST   RGB(255, 206, 84)  /* the best score */
 #define CAPTURE_MS  8000               /* give up waiting for a key or button */
 
 static HWND  win;
@@ -38,17 +41,29 @@ static DWORD captureStart, captureMask;
 static int   menuKeyWait;               /* ignore the menu key until it is let go */
 static BYTE  swallow[256];              /* keys whose release is ours too */
 static POINT mouse;                     /* where it last was, on the screen */
-static int   scoresOpen, showScores;                /* asked for; opened by menu_poll */
+static int   clearAsked;                /* Clear scores was chosen once */
 static char  note[96];
 static int   unit;                      /* height of a row in pixels */
 static HFONT font, fontBig, fontSmall;
 
 int menu_is_open(void) { return open_; }
-static int rows(void)  { return page == PAGE_MAIN ? MAIN_ROWS : CONTROL_ROWS; }
+static int rows(void)
+{
+    return page == PAGE_MAIN ? MAIN_ROWS : page == PAGE_CONTROLS ? CONTROL_ROWS : SCORE_ROWS;
+}
 
 /* ---------- layout and drawing ---------- */
-static int width(void)   { return unit * (page == PAGE_MAIN ? 11 : 18); }
-static int row_top(int i){ return unit * (page == PAGE_MAIN ? 2 : 3) + i * unit; }
+static int width(void)
+{
+    return unit * (page == PAGE_MAIN ? 11 : page == PAGE_CONTROLS ? 18 : 15);
+}
+static int score_height(void)    { return unit * 5 / 4; }
+static int score_top(int i)      { return unit * 5 / 2 + i * score_height(); }
+static int row_top(int i)              /* the rows that can be chosen */
+{
+    if (page == PAGE_SCORES) return score_top(HIGH_SCORES) + unit / 2 + i * unit;
+    return unit * (page == PAGE_MAIN ? 2 : 3) + i * unit;
+}
 static int height(void)  { return row_top(rows()) + unit * 2; }
 
 static void free_fonts(void)
@@ -144,24 +159,69 @@ static void draw_controls(HDC dc)
         }
     }
 }
+static void score_text(int n, char *out)       /* 1234567 -> 1,234,567 */
+{
+    char digits[16];
+    int i, len = wsprintfA(digits, "%d", n);
+    for (i = 0; i < len; i++) {
+        *out++ = digits[i];
+        if (i < len - 1 && (len - 1 - i) % 3 == 0) *out++ = ',';
+    }
+    *out = 0;
+}
+static int have_scores(void) { return game_high_scores()[0].score >= 0; }
+static void draw_scores(HDC dc)
+{
+    const HighScore *list = game_high_scores();
+    int i, pad = unit * 8 / 10, name = pad + unit * 5 / 4, right = width() - pad, h = score_height();
+    for (i = 0; i < HIGH_SCORES; i++) {
+        int y = score_top(i), used = list[i].score >= 0;
+        COLORREF col = !used ? COL_DIM : i ? COL_TEXT : COL_FIRST;
+        HFONT f = used && !i ? fontBig : font;
+        SIZE size;
+        char s[24], who[sizeof list[i].name + 1];
+        if (!(i & 1)) box(dc, unit / 4, y, width() - unit / 4, y + h, COL_STRIPE);
+        wsprintfA(s, "%d", i + 1);
+        text(dc, f, used && !i ? col : COL_DIM, pad, y, name, h, DT_LEFT, s);
+        if (!used) { text(dc, f, col, name, y, right, h, DT_LEFT, "-"); continue; }
+        lstrcpynA(who, list[i].name, sizeof who);
+        score_text(list[i].score, s);
+        text(dc, f, col, name, y, right, h, DT_RIGHT, s);
+        GetTextExtentPoint32A(dc, s, lstrlenA(s), &size);    /* the name gets the rest */
+        text(dc, f, col, name, y, right - size.cx - unit / 2, h, DT_LEFT, who[0] ? who : "(no name)");
+    }
+    for (i = 0; i < SCORE_ROWS; i++) {
+        int y = row_top(i);
+        if (i == row) box(dc, unit / 4, y, width() - unit / 4, y + unit, COL_PICK);
+        text(dc, font, i == ROW_CLEAR && !have_scores() ? COL_DIM : COL_TEXT, pad, y, right, unit,
+             DT_LEFT, i == ROW_SCORES_BACK ? "Back" : clearAsked ? "Yes, clear them all" : "Clear scores");
+    }
+}
 static void draw(HDC to)
 {
     int w = width(), h = height();
     const char *hint;
+    char title[64];
     HDC dc = CreateCompatibleDC(to);
     HBITMAP bmp = CreateCompatibleBitmap(to, w, h), old = SelectObject(dc, bmp);
     HGDIOBJ oldFont = GetCurrentObject(dc, OBJ_FONT);
     box(dc, 0, 0, w, h, COL_EDGE);
     box(dc, 2, 2, w - 2, h - 2, COL_BACK);
     SetBkMode(dc, TRANSPARENT);
+    wsprintfA(title, "%s high scores", game_name());
     text(dc, fontBig, COL_TEXT, 0, unit / 3, w, unit * 3 / 2, DT_CENTER,
-         page == PAGE_MAIN ? game_name() : "Controls");
-    if (page == PAGE_MAIN) draw_main(dc); else draw_controls(dc);
+         page == PAGE_MAIN ? game_name() : page == PAGE_CONTROLS ? "Controls" : title);
+    if (page == PAGE_MAIN) draw_main(dc);
+    else if (page == PAGE_CONTROLS) draw_controls(dc);
+    else draw_scores(dc);
     if (note[0]) hint = note;
     else if (capture) hint = column ? "Hold several buttons together to use them as one" : "Esc cancels";
     else if (page == PAGE_CONTROLS)
         hint = controls_pad_present() ? "Enter / A: change     Delete / X: clear     Esc / B: back"
                                       : "Enter: change     Delete: clear     Esc: back";
+    else if (page == PAGE_SCORES)
+        hint = controls_pad_present() ? "Enter / A: select     Esc / B: back"
+                                      : "Enter: select     Esc: back";
     else hint = controls_pad_present() ? "Enter / A: select     Esc / B: resume"
                                        : "Enter: select     Esc: resume";
     text(dc, fontSmall, note[0] ? COL_TEXT : COL_DIM, 0, h - unit * 3 / 2, w, unit, DT_CENTER, hint);
@@ -174,8 +234,9 @@ static void redraw(void) { InvalidateRect(win, 0, FALSE); }
 /* ---------- what the rows do ---------- */
 static void go(int p)
 {
-    row = p == PAGE_MAIN && page == PAGE_CONTROLS ? ROW_CONTROLS : 0;
-    page = p; column = controls_pad_present(); note[0] = 0;
+    row = p == PAGE_SCORES ? ROW_SCORES_BACK : p != PAGE_MAIN ? 0 :
+          page == PAGE_CONTROLS ? ROW_CONTROLS : page == PAGE_SCORES ? ROW_SCORES : 0;
+    page = p; column = controls_pad_present(); note[0] = 0; clearAsked = 0;
     place(); redraw();
 }
 /* The game starts again at once when this changes, so it waits for New game. */
@@ -209,6 +270,19 @@ static void activate(void)
         redraw();
         return;
     }
+    if (page == PAGE_SCORES) {
+        if (row == ROW_SCORES_BACK) { go(PAGE_MAIN); return; }
+        if (!have_scores()) lstrcpyA(note, "There are no scores yet.");
+        else if (!clearAsked) {        /* it can't be undone, so ask first */
+            clearAsked = 1;
+            lstrcpyA(note, "Clear every score for this table? This can't be undone.");
+        } else {
+            game_clear_scores(); clearAsked = 0;
+            lstrcpyA(note, "The scores are cleared.");
+        }
+        redraw();
+        return;
+    }
     switch (row) {
     case ROW_RESUME:   menu_close(1); return;
     case ROW_NEW:
@@ -220,7 +294,7 @@ static void activate(void)
     case ROW_SOUNDS:   game_command(CMD_SOUNDS); break;
     case ROW_MUSIC:    game_command(CMD_MUSIC); break;
     case ROW_CONTROLS: go(PAGE_CONTROLS); return;
-    case ROW_SCORES:   showScores = 1; break;
+    case ROW_SCORES:   go(PAGE_SCORES); return;
     case ROW_EXIT:     menu_close(0); game_command(CMD_EXIT); return;
     }
     redraw();
@@ -234,7 +308,8 @@ static void clear_control(void)
 }
 static void move(int dx, int dy)
 {
-    note[0] = 0;
+    if (dy || !clearAsked) note[0] = 0;
+    if (dy) clearAsked = 0;
     if (dy) row = (row + dy + rows()) % rows();
     if (dx && page == PAGE_CONTROLS) column = dx > 0;
     if (dx && page == PAGE_MAIN) {
@@ -319,18 +394,6 @@ void menu_poll(const int held[ACT_COUNT], int front)
     exitHit = held[ACT_EXIT] && !exitBefore; exitBefore = held[ACT_EXIT];
     if (menuKeyWait) { menuHit = 0; if (!held[ACT_MENU]) menuKeyWait = 0; }
     if (!front) return;
-    if (showScores) {                  /* the game's own window, which waits for an answer */
-        showScores = 0;
-        ShowWindow(win, SW_HIDE);
-        PostMessageA(game_window(), WM_COMMAND, CMD_HIGH_SCORES, 0);
-        scoresOpen = 1;
-        return;
-    }
-    if (scoresOpen) {                  /* it has been closed again */
-        scoresOpen = 0; menuKeyWait = 1;
-        if (open_) ShowWindow(win, SW_SHOWNOACTIVATE);
-        return;
-    }
     if (capture && GetTickCount() - captureStart > CAPTURE_MS) end_capture();
     if (!capture && exitHit) { menu_close(0); game_command(CMD_EXIT); return; }
     if (!capture && menuHit) { back(); return; }
@@ -362,6 +425,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         if ((p.x == mouse.x && p.y == mouse.y) || capture || (i = row_at(y)) < 0) return 0;
         mouse = p;
         if (i != row || (page == PAGE_CONTROLS && (x >= cell_left(1)) != column)) {
+            if (i != row && clearAsked) { clearAsked = 0; note[0] = 0; }
             row = i;
             if (page == PAGE_CONTROLS) column = x >= cell_left(1);
             redraw();
@@ -370,6 +434,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     case WM_LBUTTONUP:
         if (capture) end_capture();
         else if ((i = row_at(y)) >= 0) {
+            if (i != row) clearAsked = 0;
             row = i;
             if (page == PAGE_CONTROLS) column = x >= cell_left(1);
             activate();
@@ -399,7 +464,7 @@ void menu_open(void)
     pausedIt = 0;
     if (!game_is_paused()) { game_command(CMD_PAUSE); pausedIt = game_is_paused(); }
     open_ = 1; page = PAGE_MAIN; row = ROW_RESUME; capture = 0; note[0] = 0; menuKeyWait = 1;
-    showScores = scoresOpen = 0;
+    clearAsked = 0;
     GetCursorPos(&mouse); newPlayers = players();
     place(); redraw();
     ShowWindow(win, SW_SHOWNOACTIVATE);
