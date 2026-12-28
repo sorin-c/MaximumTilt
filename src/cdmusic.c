@@ -4,7 +4,8 @@
  * audio tracks through MCI. When CDMusic\Track02.wav and so on exist beside the
  * table's folder (or in it), we stand in for that drive and for the CD player.
  * A thread of our own does the playing, so that starting a track never makes
- * the game stutter. */
+ * the game stutter. Like the MIDI music, a stopped track is held, and goes on
+ * from there if the game asks for the same one next. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mmsystem.h>
@@ -14,13 +15,15 @@
 #define DRIVE    "?:\\"                /* a drive name that cannot really exist */
 #define DEVICE   0x4d54                /* our MCI device number */
 #define LAST     99                    /* highest track a CD can have */
+#define HOLD     (-1)                  /* fall silent, ready to go on */
+#define STOP     0
 #define BUFFERS  4
 #define BUFSIZE  (44100 * 4 / 10)      /* a tenth of a second */
 
 static char folder[MAX_PATH + 32];     /* holding the tracks, with the final backslash */
 static CRITICAL_SECTION lock;          /* guards the four below */
 static int  request;                   /* counts up with each play or stop */
-static int  wantFrom, wantTo;          /* tracks from..to-1; from 0 = silence */
+static int  wantFrom, wantTo;          /* tracks from..to-1, or HOLD or STOP and 0 */
 static HWND wantTell;                  /* window to tell when they have played */
 static HANDLE wake;                    /* a request was made, or a buffer is free */
 
@@ -93,24 +96,36 @@ static int open_track(int track)
 static DWORD WINAPI player(void *unused)
 {
     int seen = 0, track = 0, to = 0, busy = 0, i;
+    int from = 0, held = 0;            /* what was asked for; it is waiting to go on */
     HWND tell = 0;
     (void)unused;
     for (;;) {
-        int fresh = 0;
+        int fresh = 0, askFrom = 0, askTo = 0;
         WaitForSingleObject(wake, INFINITE);
         EnterCriticalSection(&lock);
         if (seen != request) {
             fresh = 1; seen = request;
-            track = wantFrom; to = wantTo; tell = wantTell;
+            askFrom = wantFrom; askTo = wantTo;
+            if (askFrom > 0) tell = wantTell;
         }
         LeaveCriticalSection(&lock);
-        if (fresh) {
-            if (out) waveOutReset(out);          /* silence, and every buffer is free */
+        if (fresh && busy && askFrom == HOLD) {
+            if (out && !held) waveOutPause(out);
+            held = 1;
+        } else if (fresh && busy && askFrom == from && askTo == to &&
+                   !(held && out && waveOutRestart(out))) {
+            held = 0;                            /* it goes on */
+        } else if (fresh) {
+            if (out) {
+                waveOutReset(out);               /* silence, and every buffer is free */
+                if (held) waveOutRestart(out);
+            }
+            held = 0;
             close_file();
-            busy = track != 0;
-            if (busy && !open_track(track)) busy = 0;
+            from = track = askFrom; to = askTo;
+            busy = track > 0 && open_track(track);
         }
-        if (!busy || !out) continue;
+        if (!busy || held || !out) continue;
         for (i = 0; i < BUFFERS; i++) {
             DWORD n, got = 0;
             if (!(head[i].dwFlags & WHDR_DONE)) continue;
@@ -191,7 +206,8 @@ DWORD WINAPI cdmusic_mciSendCommandA(MCIDEVICEID dev, UINT msg, DWORD_PTR flags,
             ask(flags & MCI_FROM ? MCI_TMSF_TRACK(q->dwFrom) : 1,
                 flags & MCI_TO ? MCI_TMSF_TRACK(q->dwTo) : LAST + 1,
                 flags & MCI_NOTIFY ? (HWND)q->dwCallback : 0);
-        } else if (msg == MCI_STOP || msg == MCI_PAUSE || msg == MCI_CLOSE) ask(0, 0, 0);
+        } else if (msg == MCI_STOP || msg == MCI_PAUSE) ask(HOLD, 0, 0);
+        else if (msg == MCI_CLOSE) ask(STOP, 0, 0);
         return 0;
     }
     return mciSendCommandA(dev, msg, flags, param);
