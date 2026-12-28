@@ -7,8 +7,9 @@
  * does the slow part. The tune is copied, so the game may free its own copy.
  *
  * The game stops the music whenever it pauses and starts the same tune afresh
- * afterwards. We only hold a stopped tune, and when the next one asked for is the
- * same it goes on from where it was. Another tune starts from the beginning.
+ * afterwards. We note how far a stopped tune had got, and when the next one asked
+ * for is the same it goes on from there, on a new stream: pausing and restarting
+ * a stream does not do this dependably. Another tune starts from the beginning.
  *
  * The game also builds its headers in uncleared memory, leaving leftovers in
  * fields that belong to Windows, which could crash. Ours start at zero. */
@@ -21,110 +22,217 @@
 
 #define HANDLE_VALUE 0x4d54            /* the stream the game believes it has */
 
-typedef struct Part { struct Part *next; MIDIHDR hdr; BYTE data[1]; } Part;
-typedef struct { MIDIPROPTIMEDIV div; Part *first, *last; } Tune;
+typedef struct Part { struct Part *next; int once; MIDIHDR hdr; BYTE data[1]; } Part;
+typedef struct {
+    MIDIPROPTIMEDIV div;
+    Part *first, *last;                /* in playing order */
+    Part *lead;                        /* played once before the others, or 0 */
+    DWORD sum;                         /* tells tunes apart */
+} Tune;
+typedef struct { Part *part; DWORD at, wait; } Place;    /* next event, ticks until it */
 
-static CRITICAL_SECTION lock;          /* guards the four below */
+static CRITICAL_SECTION lock;          /* guards the three below */
 static int   request;                  /* counts up with each start and stop */
 static Tune *wantTune;                 /* not yet taken by the thread; 0 = silence */
-static int   wantEnd;                  /* with silence: let go of the device as well */
 static int   wantPause;
 static HANDLE wake;                    /* a request was made, or a part has been played */
-static HANDLE quiet;                   /* set while the device is closed and nothing is asked */
+static HANDLE quiet;                   /* set while nothing plays and nothing is asked */
 
 static Tune *filling;                  /* what the game is handing over (its thread only) */
 static int   asked;                    /* it last asked for a tune, not silence (same) */
 
+static Part *part_new(const void *data, DWORD n)
+{
+    Part *p = calloc(1, sizeof *p + n);
+    if (!p) return 0;
+    if (data) memcpy(p->data, data, n);
+    p->hdr.lpData = (LPSTR)p->data;
+    p->hdr.dwBufferLength = p->hdr.dwBytesRecorded = n;
+    return p;
+}
+static void lead_free(Tune *t)
+{
+    Part *p, *next;
+    for (p = t->lead; p && p->once; p = next) { next = p->next; free(p); }
+    t->lead = 0;
+}
 static void tune_free(Tune *t)
 {
     Part *p, *next;
     if (!t) return;
+    lead_free(t);
     for (p = t->first; p; p = next) { next = p->next; free(p); }
     free(t);
 }
 
-static int tune_same(const Tune *a, const Tune *b)
+/* ---------- finding the place in a tune ----------
+ * Events are three or more DWORDs: ticks to wait, a stream number, the event. */
+#define EV(p, at)   ((const DWORD *)((p)->data + (at)))
+static DWORD ev_size(const DWORD *e)
 {
-    const Part *p, *q;
-    if (memcmp(&a->div, &b->div, sizeof a->div)) return 0;
-    for (p = a->first, q = b->first; p && q; p = p->next, q = q->next)
-        if (p->hdr.dwBytesRecorded != q->hdr.dwBytesRecorded ||
-            memcmp(p->data, q->data, p->hdr.dwBytesRecorded)) return 0;
-    return !p && !q;
+    return 12 + (e[2] & 0x80000000 ? ((e[2] & 0xffffff) + 3) & ~3 : 0);
+}
+static int is_tempo(DWORD e)  { return (e >> 24 & 0xbf) == MEVT_TEMPO; }
+static int is_short(DWORD e)  { return (e >> 24 & 0xbf) == MEVT_SHORTMSG; }
+
+/* Where the tune is after this many microseconds, or its start if that is unclear. */
+static Place place_after(const Tune *t, double us)
+{
+    Place start = { t->first, 0, 0 }, w = start;
+    DWORD div = t->div.dwTimeDiv, tempo = 500000;
+    double round = 0;                  /* length of the round we are in */
+    if (!t->first || !t->div.cbStruct || !div || div & 0x8000 || t->first->hdr.dwBytesRecorded < 12) return start;
+    for (;;) {
+        const DWORD *e = EV(w.part, w.at);
+        double len = (double)e[0] * tempo / div;
+        if (us < len) { w.wait = e[0] - (DWORD)(us * div / tempo); return w; }
+        us -= len; round += len;
+        if (is_tempo(e[2]) && e[2] & 0xffffff) tempo = e[2] & 0xffffff;
+        w.at += ev_size(e);
+        while (w.at + 12 > w.part->hdr.dwBytesRecorded) {
+            w.at = 0;
+            if ((w.part = w.part->next)) continue;
+            if (round < 1000) return start;               /* nothing to wait for: no end */
+            us -= (double)(LONGLONG)(us / round) * round; /* skip whole rounds */
+            w.part = t->first; round = 0;
+        }
+    }
+}
+/* Which setting an event makes, or -1 if every one of its kind counts in turn. */
+static int setting(DWORD e)
+{
+    int kind = e >> 4 & 15, ch = e & 15, c = e >> 8 & 127;
+    if (kind == 13) return ch;                            /* channel pressure */
+    if (kind == 14) return 16 + ch;                       /* pitch bend */
+    if (kind != 11 || c == 0 || c == 32 || c == 6 || c == 38 || c >= 96) return -1;
+    return 32 + ch * 128 + c;
+}
+/* Before the tune goes on, a new stream needs the instruments, volumes and tempo that
+ * were set earlier in it. Then comes the rest of the part that was playing. */
+static int lead_make(Tune *t, Place w)
+{
+    static const Part *lastPart[32 + 16 * 128];
+    static DWORD lastAt[32 + 16 * 128];
+    Part *p, *set, *rest;
+    DWORD at, n = 0, *out;
+    int pass, k;
+    for (p = t->first; p != w.part; p = p->next) n += p->hdr.dwBytesRecorded;
+    if (!(set = part_new(0, n + w.at + 12))) return 0;
+    if (!(rest = part_new(w.part->data + w.at, w.part->hdr.dwBytesRecorded - w.at))) { free(set); return 0; }
+    *(DWORD *)rest->data = w.wait;
+    memset(lastPart, 0, sizeof lastPart);
+    out = (DWORD *)set->data;
+    for (pass = 0; pass < 2; pass++)
+        for (p = t->first; p; p = p == w.part ? 0 : p->next)
+            for (at = 0; at + 12 <= p->hdr.dwBytesRecorded && (p != w.part || at < w.at); at += ev_size(EV(p, at))) {
+                const DWORD *e = EV(p, at);
+                n = ev_size(e);
+                if (is_short(e[2])) {
+                    k = e[2] >> 4 & 15;
+                    if (k < 11) continue;                 /* a note */
+                    k = setting(e[2]);
+                } else if (is_tempo(e[2]) || e[2] & 0x80000000) k = -1;
+                else continue;
+                if (!pass) { if (k >= 0) { lastPart[k] = p; lastAt[k] = at; } continue; }
+                if (k >= 0 && (lastPart[k] != p || lastAt[k] != at)) continue;
+                memcpy(out, e, n);
+                out[0] = 0;
+                out += n / 4;
+            }
+    set->hdr.dwBufferLength = set->hdr.dwBytesRecorded = (BYTE *)out - set->data;
+    set->once = rest->once = 1;
+    set->next = rest;
+    rest->next = w.part->next ? w.part->next : t->first;
+    if (set->hdr.dwBytesRecorded) t->lead = set;
+    else { free(set); t->lead = rest; }
+    return 1;
 }
 
 /* ---------- playing thread ---------- */
 static HMIDISTRM out;
-static Tune *tune;
+static Tune *tune;                     /* playing, or stopped and kept (out is 0) */
 static Part *due;                      /* the part that finishes next */
+static LARGE_INTEGER since;            /* when it last began to run */
+static double played;                  /* microseconds it ran before that */
 
-static void stop(void)
+static Part *after(const Part *p) { return p->next ? p->next : tune->first; }
+static void run(int on)
+{
+    LARGE_INTEGER now, freq;
+    QueryPerformanceCounter(&now);
+    if (on) { midiStreamRestart(out); QueryPerformanceCounter(&since); return; }
+    QueryPerformanceFrequency(&freq);
+    played += (now.QuadPart - since.QuadPart) * 1e6 / freq.QuadPart;
+}
+static void unprepare(Part *p)
+{
+    if (p->hdr.dwFlags & MHDR_PREPARED) midiOutUnprepareHeader((HMIDIOUT)out, &p->hdr, sizeof p->hdr);
+    p->hdr.dwFlags = 0;
+}
+/* Silence. The tune is kept, and "played" says how far it got. */
+static void stop(int running)
 {
     Part *p;
     if (out) {
+        if (running) run(0);
         midiOutReset((HMIDIOUT)out);
-        for (p = tune->first; p; p = p->next)
-            if (p->hdr.dwFlags & MHDR_PREPARED) midiOutUnprepareHeader((HMIDIOUT)out, &p->hdr, sizeof p->hdr);
+        for (p = tune->lead; p && p->once; p = p->next) unprepare(p);
+        for (p = tune->first; p; p = p->next) unprepare(p);
         midiStreamClose(out);
+        lead_free(tune);
     }
     out = 0; due = 0;
-    tune_free(tune); tune = 0;
+}
+static int queue(Part *p)
+{
+    return !midiOutPrepareHeader((HMIDIOUT)out, &p->hdr, sizeof p->hdr) &&
+           !midiStreamOut(out, &p->hdr, sizeof p->hdr);
 }
 static void start(Tune *t)
 {
     UINT dev = MIDI_MAPPER;
-    Part *p;
+    Part *p, *loop;
+    int same = tune && tune->sum == t->sum;
+    tune_free(tune);
     tune = t;
-    if (midiStreamOpen(&out, &dev, 1, (DWORD_PTR)wake, 0, CALLBACK_EVENT)) { out = 0; stop(); return; }
+    if (!same) played = 0;
+    if (!t->first) return;
+    if (played > 0) lead_make(t, place_after(t, played));
+    if (midiStreamOpen(&out, &dev, 1, (DWORD_PTR)wake, 0, CALLBACK_EVENT)) { out = 0; lead_free(t); return; }
     if (t->div.cbStruct) midiStreamProperty(out, (BYTE *)&t->div, MIDIPROP_SET | MIDIPROP_TIMEDIV);
-    for (p = t->first; p; p = p->next)
-        if (midiOutPrepareHeader((HMIDIOUT)out, &p->hdr, sizeof p->hdr) ||
-            midiStreamOut(out, &p->hdr, sizeof p->hdr)) { stop(); return; }
-    due = t->first;
-}
-/* A paused stream may leave notes sounding. Instruments and volumes stay as they are. */
-static void hush(void)
-{
-    DWORD c;
-    for (c = 0; c < 16; c++) {
-        midiOutShortMsg((HMIDIOUT)out, 0x78b0 | c);       /* all sound off */
-        midiOutShortMsg((HMIDIOUT)out, 0x7bb0 | c);       /* all notes off */
-    }
+    for (p = t->lead; p && p->once; p = p->next) if (!queue(p)) { stop(0); return; }
+    loop = p ? p : t->first;
+    p = loop;
+    do { if (!queue(p)) { stop(0); return; } } while ((p = after(p)) != loop);
+    due = t->lead ? t->lead : t->first;
 }
 static DWORD WINAPI player(void *unused)
 {
     int seen = 0, paused = 1;          /* a new stream does not run yet */
-    int held = 0;                      /* stopped by the game, kept for later */
     (void)unused;
     for (;;) {
-        int fresh = 0, pause, end, i;
+        int fresh = 0, pause, i;
         Tune *t = 0;
         WaitForSingleObject(wake, out ? 50 : INFINITE);
         EnterCriticalSection(&lock);
         if (seen != request) { fresh = 1; seen = request; t = wantTune; wantTune = 0; }
-        pause = wantPause; end = wantEnd;
+        pause = wantPause;
         LeaveCriticalSection(&lock);
         if (fresh) {
-            held = !t && !end;
-            if (t && out && due && tune_same(t, tune)) {
-                if (!paused || pause || !midiStreamRestart(out)) {
-                    tune_free(t); t = 0;                  /* it goes on */
-                    if (!pause) paused = 0;
-                }
-            } else if (!t && !end && !due) end = 1;       /* nothing worth keeping */
-            if (t || end) { stop(); paused = 1; }
+            stop(!paused);
+            paused = 1;
             if (t) start(t);
         }
-        if (held) pause = 1;
         if (out && pause != paused) {
-            if (pause) { midiStreamPause(out); hush(); } else midiStreamRestart(out);
+            if (pause) midiStreamPause(out);
+            run(!pause);
             paused = pause;
         }
         /* played parts go to the back of the queue; at most each of them once */
         for (i = 0; out && due && (due->hdr.dwFlags & MHDR_DONE) && i < 1000; i++) {
             due->hdr.dwFlags &= ~MHDR_DONE;
-            if (midiStreamOut(out, &due->hdr, sizeof due->hdr)) { due = 0; break; }
-            due = due->next ? due->next : tune->first;
+            if (!due->once && midiStreamOut(out, &due->hdr, sizeof due->hdr)) { due = 0; break; }
+            due = after(due);
         }
         EnterCriticalSection(&lock);
         if (!out && seen == request) SetEvent(quiet);
@@ -132,7 +240,7 @@ static DWORD WINAPI player(void *unused)
     }
     return 0;
 }
-static void ask(Tune *t, int end)
+static void ask(Tune *t)
 {
     static HANDLE thread;
     Tune *old;
@@ -144,7 +252,7 @@ static void ask(Tune *t, int end)
     }
     EnterCriticalSection(&lock);
     old = wantTune;
-    request++; wantTune = t; wantEnd = end; wantPause = 0;
+    request++; wantTune = t; wantPause = 0;
     ResetEvent(quiet);
     LeaveCriticalSection(&lock);
     tune_free(old);
@@ -171,7 +279,7 @@ static int quitting;
 void midi_leaving(void)
 {
     quitting = 1;
-    if (!asked) { ask(0, 1); WaitForSingleObject(quiet, 2000); }
+    if (!asked) WaitForSingleObject(quiet, 2000);
 }
 
 UINT WINAPI midi_StreamOpen(HMIDISTRM *h, UINT *dev, DWORD n, DWORD_PTR cb, DWORD_PTR user, DWORD how)
@@ -201,12 +309,11 @@ UINT WINAPI midi_UnprepareHeader(HMIDIOUT h, MIDIHDR *hdr, UINT size)
 UINT WINAPI midi_StreamOut(HMIDISTRM h, MIDIHDR *hdr, UINT size)
 {
     Part *p;
+    DWORD i;
     (void)h; (void)size;
     if (!filling) return 0;
-    if (!(p = calloc(1, sizeof *p + hdr->dwBytesRecorded))) return MMSYSERR_NOMEM;
-    memcpy(p->data, hdr->lpData, hdr->dwBytesRecorded);
-    p->hdr.lpData = (LPSTR)p->data;
-    p->hdr.dwBufferLength = p->hdr.dwBytesRecorded = hdr->dwBytesRecorded;
+    if (!(p = part_new(hdr->lpData, hdr->dwBytesRecorded))) return MMSYSERR_NOMEM;
+    for (i = 0; i < hdr->dwBytesRecorded; i++) filling->sum = (filling->sum ^ p->data[i]) * 16777619 + 1;
     if (filling->last) filling->last->next = p; else filling->first = p;
     filling->last = p;
     return 0;
@@ -214,7 +321,7 @@ UINT WINAPI midi_StreamOut(HMIDISTRM h, MIDIHDR *hdr, UINT size)
 UINT WINAPI midi_StreamRestart(HMIDISTRM h)
 {
     (void)h;
-    if (filling) { ask(filling, 0); filling = 0; } else ask_pause(0);
+    if (filling) { ask(filling); filling = 0; } else ask_pause(0);
     return 0;
 }
 UINT WINAPI midi_StreamPause(HMIDISTRM h)
@@ -232,7 +339,7 @@ UINT WINAPI midi_StreamClose(HMIDISTRM h)
 {
     (void)h;
     tune_free(filling); filling = 0;
-    ask(0, quitting);
+    ask(0);
     if (quitting) WaitForSingleObject(quiet, 2000);
     return 0;
 }
