@@ -15,6 +15,15 @@ typedef struct {
 } Table;
 /* A text of Full Tilt! 2, which stands on its own beside the table. */
 typedef struct { int x, y, w, h; const DWORD *px; } Text;   /* 0xAARRGGBB */
+/* A ball, which the game leaves out of its picture. */
+enum { VIEW_BALLS = 32 };
+typedef struct {
+    double x, y;                       /* its top left corner in the game's picture */
+    int    w, h;
+    DWORD  *px;                        /* 0xAARRGGBB, empty at the edges */
+    DWORD  *clear;                     /* 128 where nothing is in front of it, for w x h dots from: */
+    int    atX, atY;
+} Ball;
 
 /* Finds the outline of the table; the picture must be complete. */
 void view_measure(const Table *t);
@@ -25,6 +34,7 @@ void view_free(void);
 void view_players(int n);               /* in this game */
 void view_texts(const Text *t, int n);
 int  view_text_count(void);
+void view_balls(const Ball *b, int n);  /* all of them, the last one on top */
 void view_changed(int x0, int y0, int x1, int y1);   /* a part of the game's picture */
 int  view_waiting(void);               /* something is still to be shown */
 /* Draws what has changed, or everything, in a window whose corner is at x, y. */

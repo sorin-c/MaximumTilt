@@ -115,6 +115,56 @@ static void add(const DWORD *from, int stride, RECT part, double x, double y, do
     }
     pieces++;
 }
+
+/* ---------- the balls ----------
+ * They are drawn at the exact place, but what is in front of one stays with the table. */
+typedef struct { Ball b; RECT to; int *mapX, *mapY, *hideX, *hideY; BYTE *partX, *partY, *softX, *softY; } Shown;
+static Shown ball[VIEW_BALLS];
+static int   balls;
+static void place_ball(Shown *s)
+{
+    const Piece *p = &piece[0];        /* the table */
+    const Ball *b = &s->b;
+    double left, top, hideX, hideY;
+    int w, h;
+    free(s->mapX); s->mapX = 0;
+    SetRectEmpty(&s->to);
+    if (!px || !pieces || !b->px) return;
+    left = p->x + (b->x - p->from.left) * p->scale;     hideX = p->x + (b->atX - p->from.left) * p->scale;
+    top = p->y + (b->y - p->from.top) * p->scale;       hideY = p->y + (b->atY - p->from.top) * p->scale;
+    s->to.left = (int)floor(left); s->to.right = (int)ceil(left + b->w * p->scale);
+    s->to.top = (int)floor(top);   s->to.bottom = (int)ceil(top + b->h * p->scale);
+    if (!IntersectRect(&s->to, &s->to, &p->to)) return;
+    w = wide(&s->to); h = high(&s->to);
+    if (!(s->mapX = malloc((size_t)(w + h) * 10))) { SetRectEmpty(&s->to); return; }
+    s->mapY = s->mapX + w; s->hideX = s->mapY + h; s->hideY = s->hideX + w;
+    s->partX = (BYTE *)(s->hideY + h); s->partY = s->partX + w; s->softX = s->partY + h; s->softY = s->softX + w;
+    build_map(s->mapX, s->partX, s->to.left, w, left, p->scale, 0, b->w);
+    build_map(s->mapY, s->partY, s->to.top, h, top, p->scale, 0, b->h);
+    build_map(s->hideX, s->softX, s->to.left, w, hideX, p->scale, 0, b->w);
+    build_map(s->hideY, s->softY, s->to.top, h, hideY, p->scale, 0, b->h);
+}
+static void draw_ball(const Shown *s, const RECT *r)
+{
+    const Ball *b = &s->b;
+    RECT c;
+    int x, y;
+    if (!IntersectRect(&c, r, &s->to)) return;
+    for (y = c.top; y < c.bottom; y++) {
+        int v = y - s->to.top;
+        const DWORD *p = b->px + s->mapY[v] * b->w, *q = p + b->w;
+        const DWORD *m = b->clear + s->hideY[v] * b->w, *n = m + b->w;
+        DWORD *d = px + (size_t)y * width, fy = s->partY[v], my = s->softY[v];
+        for (x = c.left; x < c.right; x++) {
+            int u = x - s->to.left, k = s->mapX[u], j = s->hideX[u];
+            DWORD fx = s->partX[u], mx = s->softX[u], clear;
+            DWORD t = mix(mix(p[k], p[k + 1], fx), mix(q[k], q[k + 1], fx), fy);
+            if (!t) continue;
+            clear = ((m[j] * (128 - mx) + m[j + 1] * mx) * (128 - my) + (n[j] * (128 - mx) + n[j + 1] * mx) * my) >> 14;
+            if (clear) d[x] = over(d[x], clear < 128 ? mix(0, t, clear) : t);
+        }
+    }
+}
 static void draw(const RECT *r)
 {
     int i, x, y;
@@ -122,7 +172,7 @@ static void draw(const RECT *r)
     for (i = 0; i < pieces; i++) {
         const Piece *p = &piece[i];
         RECT c;
-        if (!IntersectRect(&c, r, &p->to)) continue;
+        if (!IntersectRect(&c, r, &p->to)) continue;   /* a ball is always within the table */
         for (y = c.top; y < c.bottom; y++) {
             DWORD *d = px + (size_t)y * width, fy;
             const DWORD *a, *b;
@@ -140,6 +190,7 @@ static void draw(const RECT *r)
                 d[x] = mix(mix(a[k], a[k + 1], wx[x]), mix(b[k], b[k + 1], wx[x]), fy);
             }
         }
+        if (!i) for (x = 0; x < balls; x++) draw_ball(&ball[x], r);
     }
 }
 
@@ -491,7 +542,7 @@ static void place_board(double zoom, double shift)
     board.w = a.w * zoom; board.h = a.h * zoom;
     boardScale = scale * zoom;
 }
-int view_layout(int w, int h)
+static int layout(int w, int h)
 {
     double zoom = 1 + settings_get(SET_ZOOM) / 200.0, edge, gap, right, top, bottom, natural, shift, room;
     int style = settings_get(SET_BACKBOX), i;
@@ -556,6 +607,13 @@ int view_layout(int w, int h)
     return 1;
 }
 
+int view_layout(int w, int h)
+{
+    int i, ok = layout(w, h);
+    for (i = 0; i < balls; i++) place_ball(&ball[i]);
+    return ok;
+}
+
 /* ---------- showing it ---------- */
 void view_changed(int x0, int y0, int x1, int y1)
 {
@@ -575,6 +633,30 @@ void view_changed(int x0, int y0, int x1, int y1)
         if (row.shown) place_row();
         else for (i = 0; i < pieces; i++) if (piece[i].px == letters) change(&piece[i].to);
     }
+}
+void view_balls(const Ball *b, int n)
+{
+    int i, bytes;
+    for (i = 0; i < n || i < balls; i++) {
+        Shown *s = &ball[i];
+        RECT before = s->to, both_;
+        if (i >= n) { change(&before); SetRectEmpty(&s->to); s->b.w = 0; continue; }
+        bytes = b[i].w * b[i].h * 4;
+        if (i < balls && s->b.x == b[i].x && s->b.y == b[i].y && s->b.w == b[i].w && s->b.h == b[i].h &&
+            s->b.px && !memcmp(s->b.px, b[i].px, bytes) && !memcmp(s->b.clear, b[i].clear, bytes)) continue;
+        if (i >= balls) SetRectEmpty(&before);
+        free(s->b.px);
+        s->b = b[i];
+        if ((s->b.px = malloc(bytes * 2)) != 0) {
+            memcpy(s->b.px, b[i].px, bytes);
+            s->b.clear = s->b.px + b[i].w * b[i].h;
+            memcpy(s->b.clear, b[i].clear, bytes);
+        }
+        place_ball(s);
+        if (IntersectRect(&both_, &before, &s->to)) { UnionRect(&both_, &before, &s->to); change(&both_); }
+        else { change(&before); change(&s->to); }
+    }
+    balls = n;
 }
 int view_waiting(void) { return changes; }
 void view_show(HDC to, int x, int y, int everything)

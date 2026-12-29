@@ -23,6 +23,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <string.h>
+#include <math.h>
 #include <stdlib.h>
 #include "cdmusic.h"
 #include "controls.h"
@@ -85,12 +86,16 @@ typedef struct {
     /* where they are called; offsets has a second caller in Full Tilt! 2 */
     DWORD at_offsets, at_offsets2, at_paint, at_displaychange;
     DWORD at_mouse, at_pump, at_joystick, at_music_on;
+    /* the balls: draws all of them, draws one, and works out where one goes; the last two
+     * with the only place that calls them for this */
+    DWORD balls, ball, at_ball, place, at_place;
 } Game;
 #define FT1_CODE \
       0x408440, 0x408590, 0x408280, 0x408980, 0x4086e0, 0x408aa0, \
       0x41d120, 0x4219e0, 0x401c00, 0x40f6e0, 0x40ebf0, 0x40ebc0, \
       0x408399, 0, 0x4210d9, 0x421189, \
-      0x42164e, 0x42235d, 0x42246a, 0x40f75f
+      0x42164e, 0x42235d, 0x42246a, 0x40f75f, \
+      0x41c540, 0x4227e0, 0x41c656, 0x41c1a0, 0x402b59
 static const Game games[] = {
     { "Space Cadet", 0x314bd270, 0x2b893, 0,
       0x432008, 0x432030, 0x432900, 0x432f54, 0x432f24,
@@ -114,7 +119,8 @@ static const Game games[] = {
       0x40be84, 0x40bfac, 0x40bd04, 0x40c338, 0x40c0dc, 0x40c45c,
       0x426d30, 0x42b274, 0x40db0c, 0x4155fc, 0x4034f0, 0x4034d0,
       0x40bdfb, 0x426869, 0x42aab2, 0x42aac3,
-      0x42adff, 0x42bc8a, 0x42bda0, 0x4156c4 },
+      0x42adff, 0x42bc8a, 0x42bda0, 0x4156c4,
+      0x42607c, 0x42c158, 0x426172, 0x426c28, 0x405851 },
     { "Captain Hero", 0x9f1a2159, 0x1000, 1,
       0x44a39c, 0x44a36c, 0x44b620, 0x44b2b8, 0x44b28c,
       0x44a3a4, 0x444934, 0x44493c, 0x44b488, 0x447e08, 0x447e34, 0x44b490, 0x447e28,
@@ -122,7 +128,8 @@ static const Game games[] = {
       0x414238, 0x414360, 0x4140b8, 0x4146ec, 0x414490, 0x414810,
       0x42f0c8, 0x43360c, 0x415ec0, 0x41d9b0, 0x40ca74, 0x40ca54,
       0x4141af, 0x42ec01, 0x432e4a, 0x432e5b,
-      0x433197, 0x434022, 0x434138, 0x41da78 },
+      0x433197, 0x434022, 0x434138, 0x41da78,
+      0x42e414, 0x4344f0, 0x42e50a, 0x42efc0, 0x40edd5 },
     { "Mad Scientist", 0x9d092159, 0x1000, 1,
       0x4493dc, 0x4493ac, 0x44a660, 0x44a2f8, 0x44a2cc,
       0x4493e4, 0x43e64c, 0x43e654, 0x44a4c8, 0x441a70, 0x441a9c, 0x44a4d0, 0x441a90,
@@ -130,7 +137,8 @@ static const Game games[] = {
       0x40bef8, 0x40c020, 0x40bd78, 0x40c3ac, 0x40c150, 0x40c4d0,
       0x426e04, 0x42b364, 0x40db80, 0x4156c0, 0x40401c, 0x403ffc,
       0x40be6f, 0x42693d, 0x42aba2, 0x42abb3,
-      0x42aeef, 0x42bd7a, 0x42be90, 0x415788 },
+      0x42aeef, 0x42bd7a, 0x42be90, 0x415788,
+      0x426150, 0x42c248, 0x426246, 0x426cfc, 0x4063ad },
 };
 static const Game *game;
 
@@ -325,6 +333,166 @@ static void read_texts(void)
     if (sum == last && n == view_text_count()) return;
     last = sum;
     view_texts(t, n);
+}
+
+/* ---------- the balls ----------
+ * The games draw a ball at whole dots of their picture, which looks jerky once the picture
+ * is enlarged. In full screen they do not draw it at all: view.c does, at the exact place.
+ * (Taken over from the mobile version.) */
+typedef struct {
+    DWORD sprite;                      /* the game's, 0: free */
+    double x, y;                       /* where its picture belongs, before the game rounds it */
+    double atX, atY, asideX, asideY;   /* gliding: how far away it still was when it began */
+    LARGE_INTEGER since, start;
+    LONGLONG length;
+    int still;                         /* drawn this often without having moved */
+} Tracked;
+static Tracked tracked[VIEW_BALLS];
+static Tracked *track(DWORD sprite, int make)
+{
+    static int next;
+    int i;
+    for (i = 0; i < VIEW_BALLS; i++) if (tracked[i].sprite == sprite) return &tracked[i];
+    if (!make) return 0;
+    next = (next + 1) % VIEW_BALLS;
+    memset(&tracked[next], 0, sizeof *tracked);
+    tracked[next].sprite = sprite;
+    return &tracked[next];
+}
+/* Full Tilt! 1: puts a point of the table on the picture. The addresses of what it uses
+ * are read from its code, because they differ between the tables. */
+static float WINAPI my_place(float *at, int *to)
+{
+    typedef float (WINAPI *Place)(float *, int *);
+    typedef void (WINAPI *Turn)(DWORD, float *, float *);
+    const DWORD code = game->place;
+    float r = ((Place)code)(at, to), v[3], by;
+    Tracked *t = track(G(DWORD, (DWORD)at - 0x9f + 0x32), 1);
+    ((Turn)0x40da90)(G(DWORD, code + 0x0f), at, v);
+    if (v[2] == 0) return r;
+    by = G(float, G(DWORD, code + 0x36)) / v[2];
+    /* cutting off the fraction, as the game does, moves things by half a dot on average */
+    t->x = v[0] * by + G(float, G(DWORD, code + 0x4c)) - 0.5;
+    t->y = v[1] * by + G(float, G(DWORD, code + 0x65)) - 0.5;
+    return r;
+}
+/* Full Tilt! 2: gives the ball its picture and place, which the caller has just rounded. */
+static __attribute__((noinline)) void __cdecl my_place2(DWORD sprite, DWORD picture, float depth, int x, int y)
+{
+    const DWORD frame = *(DWORD *)__builtin_frame_address(0);      /* the caller's */
+    Tracked *t = track(sprite, 1);
+    t->x = G(float, frame - 0x18); t->y = G(float, frame - 0x1c);
+    ((void (__cdecl *)(DWORD, DWORD, float, int, int))game->place)(sprite, picture, depth, x, y);
+}
+/* The tractor beam of Alien Daze does not roll a ball but puts it 10 to 30 dots further
+ * every 27 ms. It glides there instead, in the time that it has waited before. A ball that
+ * rolls is somewhere else each time it is drawn. */
+static void glide(Tracked *t, double *x, double *y)
+{
+    LARGE_INTEGER now, freq;
+    double dx = t->atX - *x, dy = t->atY - *y, away = sqrt(dx * dx + dy * dy), left = 0;
+    LONGLONG waited;
+    QueryPerformanceCounter(&now); QueryPerformanceFrequency(&freq);
+    if (t->length) {
+        left = 1 - (double)(now.QuadPart - t->start.QuadPart) / t->length;
+        if (left <= 0) { left = 0; t->length = 0; }
+    }
+    if (away > 0) {
+        waited = now.QuadPart - t->since.QuadPart;
+        if (away > 1.5 && away < 40 && t->still >= 3 &&
+            waited * 1000 >= freq.QuadPart * 14 && waited * 1000 <= freq.QuadPart * 45) {
+            t->asideX = dx + t->asideX * left; t->asideY = dy + t->asideY * left;
+            t->start = now; t->length = waited; left = 1;
+        }
+        t->atX = *x; t->atY = *y; t->since = now; t->still = 0;
+    } else if (t->still < 1000) t->still++;
+    *x += t->asideX * left; *y += t->asideY * left;
+}
+
+#pragma pack(push, 1)
+typedef struct { short w, h, stride; const WORD *at; } Depths;     /* stored bottom up */
+#pragma pack(pop)
+static Ball  seen[VIEW_BALLS];
+static int   seenBalls;
+static DWORD ballColors[256];
+static int add_ball(DWORD sprite, const GamePicture *p, const Depths *z, WORD depth)
+{
+    static DWORD *room[VIEW_BALLS];
+    static int size[VIEW_BALLS];
+    Ball *b = &seen[seenBalls];
+    Tracked *t = track(sprite, 0);
+    int gx = G(int, sprite), gy = G(int, sprite + 4), i, x, y, w, h, n;
+    double bx = gx, by = gy;
+    if (seenBalls == VIEW_BALLS || p->w < 1 || p->h < 1 || p->w > 256 || p->h > 256) return 0;
+    if (t) {
+        double ex = t->x, ey = t->y;
+        if (!game->second) { ex -= p->w / 2; ey -= p->h / 2; }
+        if (fabs(ex - gx) <= 1 && fabs(ey - gy) <= 1) { bx = ex; by = ey; }
+        if (game == &games[3]) glide(t, &bx, &by);
+    }
+    /* its picture has an empty edge of one dot; what hides it is looked up around where it is */
+    w = p->w + 2; h = p->h + 2; n = w * h;
+    if (size[seenBalls] < n) {
+        DWORD *m = realloc(room[seenBalls], n * 8);
+        if (!m) return 0;
+        room[seenBalls] = m; size[seenBalls] = n;
+    }
+    b->px = room[seenBalls]; b->clear = b->px + n;
+    b->x = bx - 1; b->y = by - 1; b->w = w; b->h = h;
+    b->atX = (int)floor(b->x); b->atY = (int)floor(b->y);
+    memset(b->px, 0, n * 4);
+    for (y = 0; y < p->h; y++) {
+        const BYTE *from = (const BYTE *)p->bits2 + (p->h - 1 - y) * p->stride;
+        for (x = 0; x < p->w; x++) if (from[x]) b->px[(y + 1) * w + x + 1] = ballColors[from[x]];
+    }
+    for (i = y = 0; y < h; y++)
+        for (x = 0; x < w; x++, i++) {
+            int zx = b->atX + x, zy = z->h - 1 - (b->atY + y);
+            b->clear[i] = zx < 0 || zy < 0 || zx >= z->w || zy >= z->h || z->at[zy * z->stride + zx] > depth ? 128 : 0;
+        }
+    seenBalls++;
+    return 1;
+}
+static int balls_apart(void) { return g_full && entered && g_palette; }
+#define BALL_ARGUMENTS int w, int h, void *to, int x, int y, const Depths *z, int zx, int zy, \
+    const GamePicture *from, int sx, int sy, int depth
+#define BALL_VALUES w, h, to, x, y, z, zx, zy, from, sx, sy, depth
+static DWORD ball_sprite(const GamePicture *from, int x, int y)
+{
+    /* the game's list of balls and their number, from its code */
+    DWORD list = G(DWORD, game->balls + (game->second ? 0x0a : 0x30));
+    DWORD count = game->second ? list + 4 : G(DWORD, game->balls + 5), at = G(DWORD, list);
+    int i, n = at ? G(int, count) : 0;
+    for (i = 0; i < n; i++, at += 4) {
+        DWORD s = G(DWORD, at);
+        if (G(DWORD, s + 0xc) == (DWORD)from && G(int, s) == x && G(int, s + 4) == y) return s;
+    }
+    return 0;
+}
+static void WINAPI my_ball(BALL_ARGUMENTS)
+{
+    DWORD sprite = balls_apart() ? ball_sprite(from, x - sx, y - sy) : 0;
+    if (!sprite || !add_ball(sprite, from, z, (WORD)depth))
+        ((void (WINAPI *)(BALL_ARGUMENTS))game->ball)(BALL_VALUES);
+}
+static void __cdecl my_ball2(BALL_ARGUMENTS)
+{
+    DWORD sprite = balls_apart() ? ball_sprite(from, x - sx, y - sy) : 0;
+    if (!sprite || !add_ball(sprite, from, z, (WORD)depth))
+        ((void (__cdecl *)(BALL_ARGUMENTS))game->ball)(BALL_VALUES);
+}
+static void __cdecl my_balls(void)
+{
+    if (balls_apart()) {
+        PALETTEENTRY c[256];
+        int i;
+        memset(c, 0, sizeof c);
+        GetPaletteEntries(g_palette, 0, 256, c);
+        for (i = 0; i < 256; i++) ballColors[i] = 0xff000000 | c[i].peRed << 16 | c[i].peGreen << 8 | c[i].peBlue;
+    }
+    seenBalls = 0;
+    CALL(balls);
+    view_balls(seen, balls_apart() ? seenBalls : 0);
 }
 
 static int ours(HDC hdc)
@@ -931,6 +1099,13 @@ static int is_call(DWORD at, DWORD to)
 {
     return *(BYTE *)at == 0xE8 && at + 5 + *(DWORD *)(at + 1) == to;
 }
+static void replace_calls(DWORD of, void *to)      /* all in the program's code */
+{
+    BYTE *b = (BYTE *)0x400000;
+    IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION((IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew));
+    DWORD at = 0x400000 + s->VirtualAddress, end = at + s->Misc.VirtualSize - 5;
+    for (; at < end; at++) if (is_call(at, of)) { branch(at, 0xE8, to); at += 4; }
+}
 /* Address of the game's pointer to an imported function, or 0. */
 static DWORD import_slot(const char *name)
 {
@@ -997,7 +1172,7 @@ static void install(HINSTANCE self)
     if (!is_call(g->at_offsets, g->offsets) || !is_call(g->at_paint, g->paint) ||
         !is_call(g->at_displaychange, g->displaychange) || !is_call(g->at_mouse, g->mouse) ||
         !is_call(g->at_pump, g->pump) || !is_call(g->at_joystick, g->joystick) ||
-        !is_call(g->at_music_on, g->music_on) ||
+        !is_call(g->at_music_on, g->music_on) || !is_call(g->at_ball, g->ball) || !is_call(g->at_place, g->place) ||
         (g->at_offsets2 && !is_call(g->at_offsets2, g->offsets))) return;
     for (i = 0; i < HOOKS; i++) if (!import_slot(hook[i].name)) return;
     if (!midi_init()) return;
@@ -1015,6 +1190,9 @@ static void install(HINSTANCE self)
     branch(g->at_pump, 0xE8, my_pump);
     branch(g->at_joystick, 0xE8, my_joystick);
     branch(g->at_music_on, 0xE8, my_music_option);
+    replace_calls(g->balls, my_balls);
+    branch(g->at_ball, 0xE8, g->second ? (void *)my_ball2 : (void *)my_ball);
+    branch(g->at_place, 0xE8, g->second ? (void *)my_place2 : (void *)my_place);
     for (i = 0; i < HOOKS; i++) hook_import(hook[i].name, hook[i].to);
     if (!g->second) hook_import("RegSetValueExA", my_RegSetValueExA);
     hook_import("DialogBoxParamA", my_DialogBoxParamA);
