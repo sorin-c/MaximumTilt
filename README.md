@@ -36,7 +36,14 @@ The game's own files are never changed; to undo everything, delete `DSOUND.dll`.
 Put the disc's audio tracks beside the table folders as `CDMusic\Track02.wav` to `CDMusic\Track23.wav` (uncompressed WAV). Without them the game uses a real disc if there is one, or its simpler MIDI music.
 
 ## In-game menu and controls
-Press **Esc**, or **Start** on a gamepad. The menu pauses the game and has new game, players, full screen, sounds, music, high scores and exit. It works with the keyboard, mouse and gamepad.
+Press **Esc**, or **Start** on a gamepad. The menu pauses the game and works with the keyboard, mouse and gamepad (either stick or the D-pad). It has:
+- new game, for one to four players, and another table without going back to the launcher
+- the high scores; after a game, the name you entered last is filled in already
+- sounds and music
+- vibration of the gamepad with the flippers, light to strong
+- in full screen, **Zoom**, which makes the table up to one and a half times as large, with the flippers always in sight
+- in full screen on the Full Tilt! 1 tables, **Backbox**: the whole score panel, only its texts beside the table, or only its texts at the right
+- the frame rate
 
 Choose keys and gamepad buttons with **Controls** in the launcher, which sets them for all the tables, or in this menu, which sets them for the game you are playing. They are saved in `MaximumTilt.ini` in each game's folder, which you can also edit by hand: it lists every key and button name, and changes apply while the game is running.
 
@@ -44,4 +51,4 @@ Choose keys and gamepad buttons with **Controls** in the launcher, which sets th
 Run `./build.sh` with the 32-bit MinGW-w64 compiler installed.
 
 ## Credits
-Zip files are read with [miniz](https://github.com/richgel999/miniz) (MIT licence, in `third_party/miniz`).
+Zip files are read with [miniz](https://github.com/richgel999/miniz) (MIT licence, in `third_party/miniz`). The menu's font is [Chakra Petch](https://github.com/m4rc1e/Chakra-Petch) (SIL Open Font License, in `third_party/chakra-petch`).

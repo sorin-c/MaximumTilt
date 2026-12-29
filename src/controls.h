@@ -35,6 +35,14 @@ DWORD controls_side_key(WPARAM wp, LPARAM lp);
 /* Every button held now. */
 DWORD controls_pad_down(void);
 
+/* The same, with the right stick as the D-pad. */
+DWORD controls_pad_menu(void);
+/* Pushes the left or right side of the gamepad for a moment; strength 1 to 3. */
+void controls_rumble(int right, int strength);
+void controls_rumble_poll(void);
+/* The settings file in use, or the one to make; path holds MAX_PATH + 32. */
+void controls_file(char *path);
+
 /* XInput's own button bits, then ours for the triggers and left stick */
 #define PAD_UP      0x0001
 #define PAD_DOWN    0x0002

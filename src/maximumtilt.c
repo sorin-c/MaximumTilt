@@ -6,8 +6,8 @@
  * real system DLL. On load it patches the game IN MEMORY (never on disk):
  *   - full screen is a borderless window covering the current monitor, with no
  *     display mode change;
- *   - the table is drawn into a back buffer and scaled to fit, aspect kept,
- *     with black borders;
+ *   - the table is drawn into a back buffer and put on the screen from there, as
+ *     large as it fits or larger, with the scores beside it (see view.c);
  *   - the window is centred instead of starting half off the left edge;
  *   - MIDI music plays from a thread of its own, so that switching it does not
  *     hold up the game (see midi.c);
@@ -16,7 +16,8 @@
  *   - keyboard and XInput gamepad controls come from MaximumTilt.ini
  *     (see controls.c);
  *   - the table opens at once, without the logo video;
- *   - Esc or Start opens a menu over the table (see menu.c).
+ *   - Esc or Start opens a menu over the table, which also shows the high scores
+ *     and asks for the name of a new one (see menu.c).
  * If the EXE is not one of the builds listed below, nothing is patched.
  */
 #define WIN32_LEAN_AND_MEAN
@@ -27,6 +28,9 @@
 #include "controls.h"
 #include "menu.h"
 #include "midi.h"
+#include "paint.h"
+#include "settings.h"
+#include "view.h"
 
 /* ---------- DirectSound pass-through ---------- */
 static const char *const names[13] = { 0,
@@ -71,6 +75,10 @@ typedef struct {
     DWORD palette, full, repaint, noinput, paused, active;
     DWORD scores;                      /* five HighScores, best first */
     DWORD nomovie;                     /* set by the game's own -nomovie switch */
+    int   flippers;                    /* halfway between the tips of the lower two, 1024ths of the picture */
+    /* Full Tilt! 1: the pointers to the table and to its text boxes. Full Tilt! 2: its
+     * list of text boxes, and the functions that take one off the picture and put it on. */
+    DWORD box[3];
     /* functions */
     DWORD enter, leave, offsets, paint, displaychange, mouse;
     DWORD draw_all, pump, joystick, toggle, music_on, music_off;
@@ -87,18 +95,22 @@ static const Game games[] = {
     { "Space Cadet", 0x314bd270, 0x2b893, 0,
       0x432008, 0x432030, 0x432900, 0x432f54, 0x432f24,
       0x433540, 0x43622c, 0x436234, 0x432810, 0x437750, 0x437778, 0x432818, 0x43776c,
+      311, { 0x43721c, 0x438b24, 0x438b44 },
       FT1_CODE },
     { "Dragon's Keep", 0x314bd33c, 0x2d083, 0,
       0x434008, 0x434030, 0x434900, 0x434f74, 0x434f44,
       0x435560, 0x43822c, 0x438234, 0x434810, 0x439750, 0x439778, 0x434818, 0x43976c,
+      271, { 0x43921c, 0x439d1c, 0 },
       FT1_CODE },
     { "Skulduggery", 0x314bd2e6, 0x2e8c3, 0,
       0x435008, 0x435030, 0x435900, 0x435fe4, 0x435fb4,
       0x4365d0, 0x43922c, 0x439234, 0x435810, 0x43a750, 0x43a778, 0x435818, 0x43a76c,
+      305, { 0x43a21c, 0x43ad3c, 0 },
       FT1_CODE },
     { "Alien Daze", 0xa2092159, 0x1000, 1,
       0x447654, 0x447624, 0x4488d8, 0x448570, 0x448544,
       0x44765c, 0x43d64c, 0x43d654, 0x448740, 0x440b18, 0x440b44, 0x448748, 0x440b38,
+      511, { 0x447020, 0x40278c, 0x402644 },
       0x40be84, 0x40bfac, 0x40bd04, 0x40c338, 0x40c0dc, 0x40c45c,
       0x426d30, 0x42b274, 0x40db0c, 0x4155fc, 0x4034f0, 0x4034d0,
       0x40bdfb, 0x426869, 0x42aab2, 0x42aac3,
@@ -106,6 +118,7 @@ static const Game games[] = {
     { "Captain Hero", 0x9f1a2159, 0x1000, 1,
       0x44a39c, 0x44a36c, 0x44b620, 0x44b2b8, 0x44b28c,
       0x44a3a4, 0x444934, 0x44493c, 0x44b488, 0x447e08, 0x447e34, 0x44b490, 0x447e28,
+      511, { 0x449d68, 0x40bd10, 0x40bbc8 },
       0x414238, 0x414360, 0x4140b8, 0x4146ec, 0x414490, 0x414810,
       0x42f0c8, 0x43360c, 0x415ec0, 0x41d9b0, 0x40ca74, 0x40ca54,
       0x4141af, 0x42ec01, 0x432e4a, 0x432e5b,
@@ -113,6 +126,7 @@ static const Game games[] = {
     { "Mad Scientist", 0x9d092159, 0x1000, 1,
       0x4493dc, 0x4493ac, 0x44a660, 0x44a2f8, 0x44a2cc,
       0x4493e4, 0x43e64c, 0x43e654, 0x44a4c8, 0x441a70, 0x441a9c, 0x44a4d0, 0x441a90,
+      511, { 0x448da8, 0x4032a8, 0x403160 },
       0x40bef8, 0x40c020, 0x40bd78, 0x40c3ac, 0x40c150, 0x40c4d0,
       0x426e04, 0x42b364, 0x40db80, 0x4156c0, 0x40401c, 0x403ffc,
       0x40be6f, 0x42693d, 0x42aba2, 0x42abb3,
@@ -133,6 +147,7 @@ static const Game *game;
 #define g_full     G(int,  game->full)
 #define g_repaint  G(int,  game->repaint)
 #define g_noinput  G(int,  game->noinput)
+#define g_mode     G(int,  game->noinput - 8)      /* 1: a game is being played */
 #define g_paused   G(int,  game->paused)
 #define g_active   G(int,  game->active)
 #define g_nomovie  G(int,  game->nomovie)
@@ -141,14 +156,7 @@ static const Game *game;
 #define CALL(f)    (((int (__cdecl *)(void))game->f)())
 
 typedef struct { HDC dc; HBITMAP bmp, old; DWORD *px; int w, h; } Surf;
-static Surf src, dst;
-static int   *mapX, *mapY;             /* source index per destination pixel */
-static BYTE  *wX, *wY;                 /* blend weight, 0..128 */
-static int    vx, vy, vw, vh;          /* picture position inside the window */
-static double scale;
-#define MAXD 48
-static RECT   dirty[MAXD];
-static int    ndirty;
+static Surf src;
 static LONG   savedStyle;
 static ULONG_PTR savedBrush;
 static int    entered;
@@ -177,104 +185,146 @@ static int surf_make(Surf *s, int w, int h)
     return 1;
 }
 
-/* Bilinear with the blend narrowed to one destination pixel when enlarging:
- * even pixel sizes without the smeared look of plain bilinear. */
-static void build_map(int *m, BYTE *w, int out, int in)
-{
-    double step = (double)in / out;
-    int i;
-    for (i = 0; i < out; i++) {
-        double s = (i + 0.5) * step - 0.5, f;
-        int k;
-        if (s < 0) s = 0;
-        k = (int)s; f = s - k;
-        if (scale > 1) { f = (f - 0.5) * scale + 0.5; f = f < 0 ? 0 : f > 1 ? 1 : f; }
-        if (k >= in - 1) { k = in - 2; f = 1; }
-        m[i] = k; w[i] = (BYTE)(f * 128 + 0.5);
-    }
-}
-
-static void mark(int x0, int y0, int x1, int y1)
-{
-    RECT *r;
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > src.w) x1 = src.w;
-    if (y1 > src.h) y1 = src.h;
-    if (x0 >= x1 || y0 >= y1) return;
-    if (ndirty == MAXD) {              /* full: fold everything into one */
-        int i;
-        for (i = 1; i < MAXD; i++) UnionRect(&dirty[0], &dirty[0], &dirty[i]);
-        ndirty = 1;
-    }
-    r = &dirty[ndirty++];
-    r->left = x0; r->top = y0; r->right = x1; r->bottom = y1;
-}
-
-/* Make buffers match the table and the window. */
-static int prepare(void)
+static int covered(int *w, int *h)      /* the size of the screen, which the window covers */
 {
     RECT wr;
-    int ww, wh, tw = g_tableW, th = g_tableH, changed;
-    if (!g_full || !entered || tw < 2 || th < 2 || IsIconic(g_hwnd)) return 0;
+    if (!g_full || !entered || IsIconic(g_hwnd)) return 0;
     GetWindowRect(g_hwnd, &wr);
-    ww = wr.right - wr.left; wh = wr.bottom - wr.top;
-    if (ww < 2 || wh < 2) return 0;
-    changed = !src.dc || !dst.dc || src.w != tw || src.h != th || dst.w != ww || dst.h != wh;
-    if (!changed) return 1;
-    if (!surf_make(&src, tw, th) || !surf_make(&dst, ww, wh)) return 0;
-    memset(dst.px, 0, (size_t)ww * wh * 4);
-    scale = (double)ww / tw;
-    if ((double)wh / th < scale) scale = (double)wh / th;
-    vw = (int)(tw * scale + 0.5); vh = (int)(th * scale + 0.5);
-    if (vw > ww) vw = ww;
-    if (vh > wh) vh = wh;
-    vx = (ww - vw) / 2; vy = (wh - vh) / 2;
-    free(mapX); free(mapY); free(wX); free(wY);
-    mapX = malloc(vw * sizeof(int)); mapY = malloc(vh * sizeof(int));
-    wX = malloc(vw); wY = malloc(vh);
-    if (!mapX || !mapY || !wX || !wY) { surf_free(&dst); return 0; }
-    build_map(mapX, wX, vw, tw); build_map(mapY, wY, vh, th);
-    ndirty = 0; mark(0, 0, tw, th);
+    *w = wr.right - wr.left; *h = wr.bottom - wr.top;
+    return *w > 1 && *h > 1;
+}
+static RECT game_box(DWORD at)
+{
+    int *v = (int *)at;
+    RECT r = { v[0], v[1], v[0] + v[2], v[1] + v[3] }, all = { 0, 0, src.w, src.h };
+    IntersectRect(&r, &r, &all);
+    return r;
+}
+static int players(void)
+{
+    int i;
+    for (i = 0; i < 4; i++) if (game_checked(CMD_PLAYERS_1 + i)) return i + 1;
+    return 1;
+}
+/* What view.c has to know about the picture, which must be complete. */
+static void measure(void)
+{
+    Table t;
+    memset(&t, 0, sizeof t);
+    t.px = src.px; t.w = src.w; t.h = src.h; t.first = !game->second; t.players = players();
+    t.flippers = game->flippers * src.w / 1024.0;
+    if (t.first) {
+        DWORD table = G(DWORD, game->box[0]), upper = G(DWORD, game->box[1]);
+        DWORD lower = game->box[2] ? G(DWORD, game->box[2]) : 0;
+        if (!table || !upper || !G(DWORD, table + 0x4a) || !G(DWORD, table + 0x52)) return;
+        t.score = game_box(G(DWORD, table + 0x4a) + 0xc);
+        t.player = game_box(G(DWORD, table + 0x52) + 0xc);
+        t.upper = game_box(upper + 0x42);
+        if (lower) t.lower = game_box(lower + 0x42);
+    }
+    view_measure(&t);
+}
+/* Make the back buffer match the table and the view match the window. */
+static int prepare(void)
+{
+    static int lastW, lastH;
+    int w, h, tw = g_tableW, th = g_tableH;
+    if (tw < 2 || th < 2 || !covered(&w, &h)) return 0;
+    if (src.w != tw || src.h != th) { view_free(); if (!surf_make(&src, tw, th)) return 0; lastW = 0; }
+    if (!view_measured()) lastW = 0;   /* my_paint does it */
+    else if (w != lastW || h != lastH) {
+        if (!view_layout(w, h)) return 0;
+        lastW = w; lastH = h;
+    }
     return 1;
 }
 
-static DWORD mix(DWORD a, DWORD b, DWORD w)
-{
-    DWORD i = 128 - w;
-    DWORD rb = (((a & 0xff00ff) * i + (b & 0xff00ff) * w) >> 7) & 0xff00ff;
-    DWORD g  = (((a & 0x00ff00) * i + (b & 0x00ff00) * w) >> 7) & 0x00ff00;
-    return rb | g;
-}
-
-static void present(HDC hdc)
+/* Where the window's corner is from the point that its drawing starts at. */
+static POINT corner(void)
 {
     POINT o = { 0, 0 };
     RECT wr;
-    int n;
     ClientToScreen(g_hwnd, &o); GetWindowRect(g_hwnd, &wr);
-    o.x -= wr.left; o.y -= wr.top;     /* non-zero y while the menu is shown */
-    for (n = 0; n < ndirty; n++) {
-        RECT *r = &dirty[n];
-        int x0 = (int)((r->left - 1) * scale) - 1, x1 = (int)((r->right + 1) * scale) + 2;
-        int y0 = (int)((r->top - 1) * scale) - 1,  y1 = (int)((r->bottom + 1) * scale) + 2;
-        int x, y;
-        if (x0 < 0) x0 = 0;
-        if (y0 < 0) y0 = 0;
-        if (x1 > vw) x1 = vw;
-        if (y1 > vh) y1 = vh;
-        for (y = y0; y < y1; y++) {
-            const DWORD *a = src.px + mapY[y] * src.w, *b = a + src.w;
-            DWORD *d = dst.px + (y + vy) * dst.w + vx, fy = wY[y];
-            for (x = x0; x < x1; x++) {
-                int k = mapX[x]; DWORD fx = wX[x];
-                d[x] = mix(mix(a[k], a[k + 1], fx), mix(b[k], b[k + 1], fx), fy);
+    o.x = wr.left - o.x; o.y = wr.top - o.y;   /* non-zero y while the menu is shown */
+    return o;
+}
+/* The game draws as often as it can, thousands of times a second. What can be seen of that
+ * is one picture for each time that the screen is refreshed. */
+static int frames, refresh = 60;       /* seen since show_rate last looked */
+static void count_frame(void)
+{
+    static LONGLONG before;
+    LARGE_INTEGER now, freq;
+    QueryPerformanceFrequency(&freq); QueryPerformanceCounter(&now);
+    now.QuadPart = now.QuadPart / 1000 * refresh / (freq.QuadPart / 1000);
+    if (now.QuadPart != before) { before = now.QuadPart; frames++; }
+}
+static void present(HDC hdc)
+{
+    POINT o = corner();
+    if (view_waiting()) view_show(hdc, o.x, o.y, 0);
+}
+
+/* Full Tilt! 2 writes its texts on the picture. In full screen they are moved out of it,
+ * far to the right, so that view.c can put them where there is room. */
+enum { TEXT_BOXES = 20, BOX_SIZE = 0x3a, ASIDE = 0x1000 };
+typedef struct { int x, y, w, h, justify; DWORD picture; } TextBox;
+typedef struct { int none; BYTE *bits; DWORD bits2; int w, h, stride; } GamePicture;
+static void move_texts(int aside)
+{
+    int i;
+    if (!game->second) return;
+    for (i = 0; i < TEXT_BOXES; i++) {
+        DWORD at = game->box[0] + i * BOX_SIZE;
+        TextBox *b = (TextBox *)at;
+        int by = aside ? ASIDE : -ASIDE;
+        if (b->w <= 0 || (b->x >= ASIDE) == aside) continue;
+        b->x += by;
+        if (!b->picture) continue;
+        ((void (__cdecl *)(DWORD))game->box[1])(at + 0x18);
+        G(int, b->picture + 0x1d) += by;
+        ((void (__cdecl *)(DWORD, DWORD, int, int))game->box[2])(at + 0x18, b->picture, 0, 1);
+    }
+    ((void (__cdecl *)(void))(game->draw_all - 0x970))();  /* brings the picture up to date, even while paused */
+}
+static void read_texts(void)
+{
+    static DWORD *made[TEXT_BOXES], last;
+    static int room[TEXT_BOXES];
+    Text t[TEXT_BOXES];
+    PALETTEENTRY color[256];
+    DWORD sum = 2166136261u;
+    int i, x, y, n = 0;
+    if (!game->second || !view_measured() || !g_palette) return;
+    memset(color, 0, sizeof color);
+    GetPaletteEntries(g_palette, 0, 256, color);
+    for (i = 0; i < TEXT_BOXES; i++) {
+        TextBox *b = (TextBox *)(game->box[0] + i * BOX_SIZE);
+        GamePicture *p = (GamePicture *)b->picture;
+        if (b->w <= 0 || b->x < ASIDE || !p || p->w < 2 || p->h < 2 || p->w > 1024 || p->h > 256) continue;
+        if (room[i] < p->w * p->h) {
+            DWORD *m = realloc(made[i], p->w * p->h * 4);
+            if (!m) continue;
+            made[i] = m; room[i] = p->w * p->h;
+        }
+        t[n].x = G(int, b->picture + 0x1d) - ASIDE; t[n].y = G(int, b->picture + 0x21);
+        t[n].w = p->w; t[n].h = p->h; t[n].px = made[i];
+        sum = ((sum ^ i) * 16777619 ^ t[n].x) * 16777619 ^ t[n].y;
+        sum = (sum * 16777619 ^ p->w) * 16777619 ^ p->h;
+        for (y = 0; y < p->h; y++) {   /* stored bottom up; 0 is empty */
+            const BYTE *from = p->bits + (p->h - 1 - y) * p->stride;
+            for (x = 0; x < p->w; x++) {
+                const PALETTEENTRY *c = &color[from[x]];
+                DWORD v = from[x] ? 0xff000000 | c->peRed << 16 | c->peGreen << 8 | c->peBlue : 0;
+                made[i][y * p->w + x] = v;
+                sum = (sum ^ v) * 16777619;
             }
         }
-        BitBlt(hdc, x0 + vx - o.x, y0 + vy - o.y, x1 - x0, y1 - y0,
-               dst.dc, x0 + vx, y0 + vy, SRCCOPY);
+        n++;
     }
-    ndirty = 0;
+    if (sum == last && n == view_text_count()) return;
+    last = sum;
+    view_texts(t, n);
 }
 
 static int ours(HDC hdc)
@@ -283,9 +333,11 @@ static int ours(HDC hdc)
 }
 
 /* ---------- replacements for the game's GDI calls ---------- */
+static int drawn;
 static int WINAPI my_StretchDIBits(HDC hdc, int x, int y, int w, int h, int sx, int sy,
     int sw, int sh, const void *bits, const BITMAPINFO *bi, UINT use, DWORD rop)
 {
+    if (w > 0 && h > 0 && hdc && WindowFromDC(hdc) == g_hwnd) drawn = 1;
     if (ours(hdc)) {
         HPALETTE old = 0;
         int r;
@@ -294,7 +346,7 @@ static int WINAPI my_StretchDIBits(HDC hdc, int x, int y, int w, int h, int sx, 
         r = StretchDIBits(src.dc, x, y, w, h, sx, sy, sw, sh, bits, bi, use, rop);
         if (old) SelectPalette(src.dc, old, FALSE);
         GdiFlush();
-        mark(x, y, x + w, y + h);
+        view_changed(x, y, x + w, y + h);
         return r;
     }
     return StretchDIBits(hdc, x, y, w, h, sx, sy, sw, sh, bits, bi, use, rop);
@@ -306,14 +358,18 @@ static int WINAPI my_DrawTextA(HDC hdc, LPCSTR s, int n, LPRECT rc, UINT f)
         SetTextColor(src.dc, GetTextColor(hdc)); SetBkMode(src.dc, GetBkMode(hdc));
         r = DrawTextA(src.dc, s, n, rc, f);
         GdiFlush();
-        mark(rc->left, rc->top, rc->right, rc->bottom);
+        view_changed(rc->left, rc->top, rc->right, rc->bottom);
         return r;
     }
     return DrawTextA(hdc, s, n, rc, f);
 }
 static int WINAPI my_ReleaseDC(HWND h, HDC hdc)
 {
-    if (h == g_hwnd && ndirty && ours(hdc)) present(hdc);
+    if (h == g_hwnd && drawn) {
+        drawn = 0;
+        if (settings_get(SET_FRAME_RATE)) count_frame();
+        if (ours(hdc)) present(hdc);
+    }
     return ReleaseDC(h, hdc);
 }
 
@@ -354,6 +410,7 @@ static int __cdecl my_enter(void)
         savedStyle = GetWindowLongA(g_hwnd, GWL_STYLE);
         savedBrush = SetClassLongA(g_hwnd, GCL_HBRBACKGROUND, 0);  /* no grey erase */
         entered = 1;
+        move_texts(1);
     }
     SetWindowLongA(g_hwnd, GWL_STYLE,
         GetWindowLongA(g_hwnd, GWL_STYLE) & ~(WS_CAPTION | WS_MAXIMIZE));
@@ -364,6 +421,7 @@ static int __cdecl my_leave(void)
 {
     if (entered) {
         entered = 0;
+        move_texts(0);
         SetClassLongA(g_hwnd, GCL_HBRBACKGROUND, savedBrush);
         SetWindowLongA(g_hwnd, GWL_STYLE,
             (GetWindowLongA(g_hwnd, GWL_STYLE) & ~(WS_CAPTION | WS_MAXIMIZE)) |
@@ -371,7 +429,7 @@ static int __cdecl my_leave(void)
         SetWindowPos(g_hwnd, 0, g_rect.left, g_rect.top, g_rect.right - g_rect.left,
             g_rect.bottom - g_rect.top,
             SWP_FRAMECHANGED | SWP_NOCOPYBITS | SWP_NOZORDER | SWP_NOACTIVATE);
-        surf_free(&src); surf_free(&dst); ndirty = 0;
+        surf_free(&src); view_free();
     }
     return 0;
 }
@@ -397,13 +455,12 @@ static void __cdecl my_paint(void)
     CALL(draw_all);
     g_repaint = 0;
     if (!prepare()) return;
+    if (!view_measured()) { measure(); read_texts(); if (!prepare()) return; }
     hdc = GetDC(g_hwnd);
     if (hdc) {                         /* everything, borders included */
-        POINT o = { 0, 0 };
-        RECT wr;
-        mark(0, 0, src.w, src.h); present(hdc);
-        ClientToScreen(g_hwnd, &o); GetWindowRect(g_hwnd, &wr);
-        BitBlt(hdc, wr.left - o.x, wr.top - o.y, dst.w, dst.h, dst.dc, 0, 0, SRCCOPY);
+        POINT o = corner();
+        view_changed(0, 0, src.w, src.h);
+        view_show(hdc, o.x, o.y, 1);
         ReleaseDC(g_hwnd, hdc);
     }
 }
@@ -414,15 +471,25 @@ static int __cdecl my_displaychange(void)
     InvalidateRect(g_hwnd, 0, FALSE);
     return 0;
 }
+static void show_now(void)
+{
+    HDC hdc;
+    if (!view_waiting() || !(hdc = GetDC(g_hwnd))) return;
+    present(hdc);
+    ReleaseDC(g_hwnd, hdc);
+}
+void game_view_changed(void)
+{
+    int w, h;
+    if (covered(&w, &h) && view_layout(w, h)) show_now();
+}
 static DWORD table_pos(DWORD lp)       /* window position -> table position */
 {
     int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
     if (g_full && entered && prepare()) {
-        POINT o = { 0, 0 };
-        RECT wr;
-        ClientToScreen(g_hwnd, &o); GetWindowRect(g_hwnd, &wr);
-        x = (int)((x + o.x - wr.left - vx) / scale);
-        y = (int)((y + o.y - wr.top - vy) / scale);
+        POINT o = corner();
+        x -= o.x; y -= o.y;
+        view_to_table(&x, &y);
     } else { x -= g_offX; y -= g_offY; }
     return MAKELONG(x, y);
 }
@@ -454,8 +521,12 @@ static DWORD WINAPI my_CheckMenuItem(HMENU m, UINT id, UINT how)
 static int heldKey[ACT_KEYS];          /* key code we are holding down, or 0 */
 
 /* what menu.c asks of the game */
-const char *game_name(void) { return game->name; }
 HWND game_window(void)      { return g_hwnd; }
+int  game_table(void)       { return (int)(game - games); }
+const char *table_name(int t) { return games[t].name; }
+int  game_is_first(void)    { return !game->second; }
+int  game_is_over(void)     { return g_mode != 1; }
+int  game_is_full(void)     { return g_full && entered; }
 int  game_is_paused(void)   { return g_paused; }
 int  game_key(int action)   { return g_keys[action]; }
 int  game_checked(int id)
@@ -493,20 +564,68 @@ static void run_command(int action)
     game_command(menu[action - ACT_KEYS]);
 }
 /* Let go of everything first: a paused game does not notice releases. */
-static void open_menu(void)
+static void let_go(void)
 {
     int i;
     for (i = 0; i < ACT_KEYS; i++) {
         heldKey[i] = 0;
         SendMessageA(g_hwnd, WM_KEYUP, g_keys[i], 0);
     }
-    menu_open();
+}
+static void open_menu(void) { let_go(); menu_open(); }
+
+/* ---------- the frame rate ----------
+ * A small window of its own in the lower left corner: pictures seen in the last second. */
+static void show_rate(void)
+{
+    static HWND win;
+    static Canvas c;
+    static DWORD start;
+    static RECT at;
+    DWORD now = GetTickCount();
+    int show = settings_get(SET_FRAME_RATE) && !IsIconic(g_hwnd);
+    RECT r;
+    POINT o = { 0, 0 };
+    if (!show) {
+        if (win) { DestroyWindow(win); win = 0; canvas_free(&c); }
+        start = 0; frames = 0;
+        return;
+    }
+    if (!win) {
+        win = CreateWindowExA(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, "Static", "",
+                              WS_POPUP | WS_DISABLED, 0, 0, 1, 1, g_hwnd, 0, 0, 0);
+        if (!win) return;
+        SetRectEmpty(&at);
+    }
+    GetClientRect(g_hwnd, &r); ClientToScreen(g_hwnd, &o); OffsetRect(&r, o.x, o.y);
+    if (!start) {
+        HDC hdc = GetDC(g_hwnd);
+        refresh = hdc ? GetDeviceCaps(hdc, VREFRESH) : 0;
+        if (refresh < 30) refresh = 60;
+        if (hdc) ReleaseDC(g_hwnd, hdc);
+        start = now;
+    }
+    if (now - start >= 1000 || !EqualRect(&r, &at)) {
+        static int rate;
+        char s[24];
+        double density = menu_density();
+        int w = (int)(64 * density), h = (int)(24 * density);
+        if (now - start >= 1000) { rate = MulDiv(frames, 1000, now - start); start = now; frames = 0; }
+        paint_fonts(density);
+        if (!canvas_make(&c, w, h)) return;
+        wsprintfA(s, "%d fps", rate);
+        paint_box(&c, 0, 0, w, h, 6 * density, 0xaa000000);
+        paint_text(&c, FONT_SMALL, WHITE, (w - text_width(FONT_SMALL, s)) / 2, (h - font_height(FONT_SMALL)) / 2, s);
+        canvas_show(&c, win, r.left + (int)(8 * density), r.bottom - h - (int)(8 * density), 255);
+        if (IsRectEmpty(&at)) ShowWindow(win, SW_SHOWNOACTIVATE);
+        at = r;
+    }
 }
 
-static void poll_controls(void)
+void game_poll(void)
 {
     static LARGE_INTEGER freq, last;
-    static DWORD lastRegion;
+    static DWORD lastRegion, lastTexts;
     static int before[ACT_COUNT], mute[ACT_COUNT], wasFront;
     LARGE_INTEGER now;
     int want[ACT_COUNT], i, front;
@@ -520,6 +639,16 @@ static void poll_controls(void)
         lastRegion = GetTickCount();
         drop_region();                 /* Windows may set it again later */
     }
+    if (GetTickCount() - lastTexts >= 15) {
+        lastTexts = GetTickCount();
+        if (g_full && entered && view_measured()) {
+            view_players(players());
+            read_texts();
+            show_now();
+        }
+        show_rate();
+    }
+    controls_rumble_poll();
     front = g_active && GetForegroundWindow() == g_hwnd;
     controls_read(want, front);
     if (menu_is_open()) {
@@ -546,6 +675,8 @@ static void poll_controls(void)
         if (front && want[i] && !heldKey[i]) {
             heldKey[i] = g_keys[i];
             SendMessageA(g_hwnd, WM_KEYDOWN, heldKey[i], 0);
+            if (i <= ACT_RIGHT_FLIPPER && settings_get(SET_VIBRATION) && controls_pad_down())
+                controls_rumble(i == ACT_RIGHT_FLIPPER, settings_get(SET_STRENGTH));
         } else if (!(front && want[i]) && heldKey[i]) {
             int k = heldKey[i];
             heldKey[i] = 0;
@@ -554,7 +685,7 @@ static void poll_controls(void)
     }
 }
 
-/* Keys handled by poll_controls must not reach the game a second time. Nor may
+/* Keys handled by game_poll must not reach the game a second time. Nor may
  * the game's own key for an action that MaximumTilt.ini has moved elsewhere. */
 static LRESULT WINAPI my_DispatchMessageA(const MSG *m)
 {
@@ -575,6 +706,7 @@ static int WINAPI my_TranslateAcceleratorA(HWND h, HACCEL a, MSG *m)
 }
 static LONG WINAPI crash_filter(EXCEPTION_POINTERS *e);
 static void remember_music(void);
+static void follow_screen(void);
 static int __cdecl my_pump(void)
 {
     static int ready;
@@ -583,10 +715,139 @@ static int __cdecl my_pump(void)
     if (!gameProc && g_hwnd)
         gameProc = (WNDPROC)SetWindowLongA(g_hwnd, GWL_WNDPROC, (LONG)my_window);
     running = CALL(pump);
-    if (running) { poll_controls(); remember_music(); }
+    if (running) {
+        static int followed;
+        if (!followed && g_hwnd && IsWindowVisible(g_hwnd)) { followed = 1; follow_screen(); }
+        game_poll(); remember_music();
+    }
     else midi_leaving();
     return running;
 }
+/* ---------- the high score window ----------
+ * The game's own is made as usual, so that the game fills it in and saves the name
+ * from it, but it stays out of sight and ours asks for the name instead. */
+enum { ID_SCORE = 0x1f5, ID_NAME = 0x259, ID_OK = 0x6f };
+static HWND  scoreBox;
+static int   scoreResult;
+static BOOL WINAPI my_EndDialog(HWND h, INT_PTR result)
+{
+    if (h != scoreBox) return EndDialog(h, result);
+    scoreResult = (int)result;
+    return TRUE;
+}
+/* The game's window as an invisible part of the table's: nothing gets activated. */
+static HWND make_hidden(HINSTANCE inst, LPCSTR name, HWND parent, DLGPROC proc, LPARAM lp)
+{
+    HRSRC r = FindResourceA(inst, name, (LPCSTR)RT_DIALOG);
+    DWORD size = r ? SizeofResource(inst, r) : 0, *t;
+    const void *from = r ? LockResource(LoadResource(inst, r)) : 0;
+    HWND h;
+    if (!from || !(t = malloc(size))) return 0;
+    memcpy(t, from, size);
+    {
+        DWORD *style = t[0] == 0xffff0001 ? &t[3] : &t[0];
+        *style = (*style & ~(WS_VISIBLE | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME)) | WS_CHILD;
+    }
+    h = CreateDialogIndirectParamA(inst, (LPCDLGTEMPLATEA)t, parent, proc, lp);
+    free(t);
+    return h;
+}
+static INT_PTR WINAPI my_DialogBoxParamA(HINSTANCE inst, LPCSTR name, HWND parent, DLGPROC proc, LPARAM lp)
+{
+    int place = -1, i;
+    if (!HIWORD((DWORD)name) || lstrcmpiA(name, "dlg_highscores") || scoreBox || menu_is_open() ||
+        !(scoreBox = make_hidden(inst, name, g_hwnd, proc, lp)))
+        return DialogBoxParamA(inst, name, parent, proc, lp);
+    let_go();
+    for (i = 0; i < HIGH_SCORES; i++)  /* it shows the field for the name in the new line */
+        if (GetWindowLongA(GetDlgItem(scoreBox, ID_NAME + i), GWL_STYLE) & WS_VISIBLE) place = i;
+    if (place >= 0) {
+        char text[32], score[40], player[32] = "";
+        if (!game_checked(CMD_PLAYERS_1))   /* the game suggests "Player 2" and so on */
+            GetDlgItemTextA(scoreBox, ID_NAME + place, player, sizeof player);
+        GetDlgItemTextA(scoreBox, ID_SCORE + place, score, sizeof score);
+        settings_last_name(text, sizeof text);
+        menu_ask_name(text, sizeof text, place, score, player);
+        SetDlgItemTextA(scoreBox, ID_NAME + place, text);
+        settings_remember_name(text);
+    }
+    scoreResult = 0;
+    SendMessageA(scoreBox, WM_COMMAND, ID_OK, 0);
+    DestroyWindow(scoreBox);
+    scoreBox = 0;
+    SetFocus(g_hwnd);
+    menu_show_scores(place);
+    return scoreResult;
+}
+
+/* ---------- changing the table ----------
+ * This table closes in the usual way, so that it saves everything, and the other one
+ * starts at the very end. When our launcher started this one, it is told through the
+ * exit code to start the other: 0x4d54, full screen, table. */
+static int nextTable = -1, nextFull;
+static int table_file(int t, char *out)
+{
+    static const char *const file[TABLES] = { "CADET\\CADET.EXE", "DRAGON\\DRAGON.EXE", "PIRATE\\PIRATES.EXE",
+        "ALIEN\\ALIEN.EXE", "HERO\\HERO.EXE", "MAD\\MAD.EXE" };
+    char dir[MAX_PATH], *p;
+    int i;
+    if (!GetModuleFileNameA(0, dir, MAX_PATH)) return 0;
+    for (i = 0; i < (games[t].second == game->second ? 2 : 3); i++) {
+        if (!(p = strrchr(dir, '\\'))) return 0;
+        *p = 0;
+    }
+    if (lstrlenA(dir) > MAX_PATH - 40) return 0;
+    if (i == 3) lstrcatA(dir, games[t].second ? "\\FullTilt2" : "\\FullTilt1");
+    wsprintfA(out, "%s\\%s", dir, file[t]);
+    if (GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES) return 1;
+    if (t != 2) return 0;
+    wsprintfA(out, "%s\\PIRATES\\PIRATES.EXE", dir);  /* its folder in some archives */
+    return GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
+}
+int table_installed(int t)
+{
+    char path[MAX_PATH + 32];
+    return t == game_table() || table_file(t, path);
+}
+void game_switch(int t)
+{
+    nextTable = t; nextFull = game_is_full();
+    game_command(CMD_EXIT);
+}
+static void WINAPI my_ExitProcess(UINT code)
+{
+    char path[MAX_PATH + 32], line[MAX_PATH + 34], *p;
+    if (nextTable >= 0) {
+        if (GetEnvironmentVariableA("MAXIMUMTILT_LAUNCHER", line, 4))
+            code = 0x4d540000 | nextFull << 8 | nextTable;
+        else if (table_file(nextTable, path)) {
+            STARTUPINFOA si;
+            PROCESS_INFORMATION pi;
+            memset(&si, 0, sizeof si); si.cb = sizeof si;
+            SetEnvironmentVariableA("MAXIMUMTILT_FULL", nextFull ? "1" : "0");
+            wsprintfA(line, "\"%s\"", path);
+            p = strrchr(path, '\\'); *p = 0;
+            if (CreateProcessA(0, line, 0, 0, FALSE, 0, 0, path, &si, &pi)) {
+                AllowSetForegroundWindow(pi.dwProcessId);
+                CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+            }
+        }
+    }
+    ExitProcess(code);
+}
+/* A table chosen in the menu opens the way the one before it was shown. */
+static void follow_screen(void)
+{
+    char v[4];
+    if (!GetEnvironmentVariableA("MAXIMUMTILT_FULL", v, sizeof v)) return;
+    SetEnvironmentVariableA("MAXIMUMTILT_FULL", 0);
+    if ((v[0] == '1') != (g_full != 0)) {
+        int paused = g_paused;
+        game_command(CMD_FULL_SCREEN);
+        if (g_paused && !paused) game_command(CMD_PAUSE);
+    }
+}
+
 /* The old joystick option would read the same pad and fight over the buttons. */
 static void __cdecl my_joystick(void)
 {
@@ -741,6 +1002,8 @@ static void install(HINSTANCE self)
     for (i = 0; i < HOOKS; i++) if (!import_slot(hook[i].name)) return;
     if (!midi_init()) return;
     controls_init(self);
+    settings_load();
+    paint_init(self);
     skip_intro();
     branch(g->enter, 0xE9, my_enter);
     branch(g->leave, 0xE9, my_leave);
@@ -754,6 +1017,9 @@ static void install(HINSTANCE self)
     branch(g->at_music_on, 0xE8, my_music_option);
     for (i = 0; i < HOOKS; i++) hook_import(hook[i].name, hook[i].to);
     if (!g->second) hook_import("RegSetValueExA", my_RegSetValueExA);
+    hook_import("DialogBoxParamA", my_DialogBoxParamA);
+    hook_import("EndDialog", my_EndDialog);
+    hook_import("ExitProcess", my_ExitProcess);
     if (g->second && cdmusic_init(self)) {
         hook_import("mciSendCommandA", cdmusic_mciSendCommandA);
         hook_import("GetLogicalDriveStringsA", cdmusic_GetLogicalDriveStringsA);

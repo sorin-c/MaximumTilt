@@ -218,6 +218,11 @@ static void list_text(int action, int pad, char *out, int size)
         lstrcatA(out, one);
     }
 }
+void controls_file(char *path)
+{
+    FILETIME when;
+    if (!find_file(path, &when)) wsprintfA(path, "%sMaximumTilt.ini", folder);
+}
 static int save(int action, int pad, const char *text)
 {
     char path[MAX_PATH + 32];
@@ -294,17 +299,21 @@ int controls_moved(int action) { return keys[action][0] != 0; }
 typedef struct { WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } Pad;
 typedef struct { DWORD packet; Pad pad; } PadState;
 typedef DWORD (WINAPI *GetStateFn)(DWORD, PadState *);
+typedef struct { WORD left, right; } Rumble;
+typedef DWORD (WINAPI *SetStateFn)(DWORD, Rumble *);
 #define TRIGGER_ON  60                 /* of 255; lower to let go, so it cannot chatter */
 #define TRIGGER_OFF 40
 #define STICK_ON    16000              /* of 32767, likewise */
 #define STICK_OFF   12000
 
 static GetStateFn getState;
+static SetStateFn setState;
 static int padSlot = -1;               /* controller in use, or -1 */
-static DWORD padDown;
+static DWORD padDown, padMenu;
 
 int controls_pad_present(void) { return padSlot >= 0; }
 DWORD controls_pad_down(void) { return padDown; }
+DWORD controls_pad_menu(void) { return padDown | (padSlot >= 0 ? padMenu : 0); }
 
 static void find_xinput(void)
 {
@@ -312,7 +321,9 @@ static void find_xinput(void)
     int i;
     for (i = 0; i < 3 && !getState; i++) {
         HMODULE m = LoadLibraryA(dll[i]);
-        if (m) getState = (GetStateFn)(void *)GetProcAddress(m, "XInputGetState");
+        if (!m) continue;
+        getState = (GetStateFn)(void *)GetProcAddress(m, "XInputGetState");
+        setState = (SetStateFn)(void *)GetProcAddress(m, "XInputSetState");
     }
 }
 static DWORD read_pad(void)
@@ -341,8 +352,36 @@ static DWORD read_pad(void)
     on = before & PAD_SRIGHT ? STICK_OFF : STICK_ON; if (st.pad.lx >  on) now |= PAD_SRIGHT;
     on = before & PAD_SDOWN  ? STICK_OFF : STICK_ON; if (st.pad.ly < -on) now |= PAD_SDOWN;
     on = before & PAD_SUP    ? STICK_OFF : STICK_ON; if (st.pad.ly >  on) now |= PAD_SUP;
+    /* only the menu uses the right stick, so it is not a button for the game */
+    padMenu = now;
+    if (st.pad.rx < -STICK_ON) padMenu |= PAD_LEFT;
+    if (st.pad.rx >  STICK_ON) padMenu |= PAD_RIGHT;
+    if (st.pad.ry < -STICK_ON) padMenu |= PAD_DOWN;
+    if (st.pad.ry >  STICK_ON) padMenu |= PAD_UP;
     before = now;
     return now;
+}
+/* A short push on the side of a flipper. The left motor is the heavier one. */
+static DWORD rumbleEnds[2];
+static WORD  rumble[2];
+static void send_rumble(void)
+{
+    Rumble r = { rumble[0], rumble[1] };
+    if (setState && padSlot >= 0) setState(padSlot, &r);
+}
+void controls_rumble(int right, int strength)
+{
+    static const WORD power[] = { 0, 26000, 45000, 65535 };
+    rumble[right] = power[strength];
+    rumbleEnds[right] = GetTickCount() + 60;
+    send_rumble();
+}
+void controls_rumble_poll(void)        /* stops it when its time is over */
+{
+    int i, over = 0;
+    for (i = 0; i < 2; i++)
+        if (rumble[i] && (int)(GetTickCount() - rumbleEnds[i]) >= 0) { rumble[i] = 0; over = 1; }
+    if (over) send_rumble();
 }
 /* Back+Start must not also count as Start on its own. */
 static int part_of_larger(DWORD mask, DWORD down)
@@ -368,6 +407,7 @@ void controls_read(int held[ACT_COUNT], int front)
         if (down) down = 0; else padSeen = 1;
     }
     padDown = down;
+    if (!padSeen) padMenu = 0;
     for (i = 0; i < ACT_COUNT; i++) {
         held[i] = 0;
         for (j = 0; front && keys[i][j]; j++)

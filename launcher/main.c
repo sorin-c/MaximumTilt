@@ -395,9 +395,11 @@ static void add_menu(void)
 /* ---------- playing ---------- */
 static DWORD WINAPI wait_thread(void *process)
 {
+    DWORD code = 0;
     WaitForSingleObject(process, INFINITE);
+    GetExitCodeProcess(process, &code);
     CloseHandle(process);
-    PostMessageW(win, WM_PLAYED, 0, 0);
+    PostMessageW(win, WM_PLAYED, code, 0);
     return 0;
 }
 /* The tables only understand plain (ANSI) paths; short names get round that. */
@@ -433,10 +435,26 @@ static void start_table(void)
         return;
     }
     CloseHandle(pi.hThread);
+    SetEnvironmentVariableW(L"MAXIMUMTILT_FULL", 0);
     playing = 1;
     AllowSetForegroundWindow(pi.dwProcessId);
     if ((h = CreateThread(0, 0, wait_thread, pi.hProcess, 0, 0)) != 0) { CloseHandle(h); ShowWindow(win, SW_HIDE); }
     else { CloseHandle(pi.hProcess); playing = 0; }
+}
+
+/* A table was chosen in another table's menu, which says so through its exit code
+ * (my_ExitProcess in src/maximumtilt.c): 0x4d54, full screen, table. */
+static int start_next(DWORD code)
+{
+    static const BYTE order[][2] = { { 0, 0 }, { 0, 2 }, { 0, 1 }, { 1, 1 }, { 1, 2 }, { 1, 0 } };
+    int t = code & 255;
+    if (code >> 16 != 0x4d54 || t >= (int)(sizeof order / sizeof *order) ||
+        !table_installed(order[t][0], order[t][1])) return 0;
+    if (game != order[t][0]) { game = order[t][0]; layout(); }
+    chosen = order[t][1];
+    SetEnvironmentVariableW(L"MAXIMUMTILT_FULL", code >> 8 & 255 ? L"1" : L"0");
+    start_table();
+    return playing;
 }
 
 /* ---------- window ---------- */
@@ -598,6 +616,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
         return 0;
     case WM_PLAYED:
         playing = 0;
+        if (start_next((DWORD)w)) return 0;
         ShowWindow(h, SW_SHOW);
         SetForegroundWindow(h);
         SetFocus(tile[chosen]);
@@ -681,6 +700,7 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE unused, wchar_t *line, int show)
     load_art();
     resize(1);
     SetTimer(win, PAD_TIMER, 30, 0);
+    SetEnvironmentVariableW(L"MAXIMUMTILT_LAUNCHER", L"1");   /* tells the tables that we wait for them */
     ShowWindow(win, show);
     SetFocus(page_ready() ? tile[chosen] : pickFile);
     while (GetMessageW(&m, 0, 0, 0) > 0)
