@@ -1,5 +1,5 @@
-/* Full screen: puts the table in the middle of the screen, as large as it fits or larger,
- * and the scores beside it. */
+/* Full screen: puts the table and the scores on the screen, laid out as in the window or with
+ * the table in the middle. */
 #ifndef VIEW_H
 #define VIEW_H
 #include <windows.h>
@@ -8,7 +8,6 @@
 typedef struct {
     const DWORD *px;                   /* 0x00RRGGBB, no gaps between the rows */
     int  w, h;
-    double flippers;                   /* halfway between the tips of the lower two, from the left */
     int  first;                        /* Full Tilt! 1: a score panel at the right, with these */
     RECT score, player, upper, lower;  /* lower is empty on tables with a single text box */
     int  players;

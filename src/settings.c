@@ -4,7 +4,8 @@
 #include "settings.h"
 
 static const struct { const char *name; int usual, low, high; } option[SETTINGS] = {
-    { "zoom", 0, 0, 100 }, { "backbox", BACKBOX_FULL, BACKBOX_FULL, BACKBOX_TEXT },
+    { "layout", LAYOUT_ORIGINAL, LAYOUT_ORIGINAL, LAYOUT_CENTERED },
+    { "backbox", BACKBOX_FULL, BACKBOX_FULL, BACKBOX_TEXT },
     { "show_frame_rate", 0, 0, 1 }, { "vibration", 1, 0, 1 }, { "vibration_strength", 2, 1, 3 } };
 static int value[SETTINGS], saved[SETTINGS];
 static const char where[] = "Software\\MaximumTilt";

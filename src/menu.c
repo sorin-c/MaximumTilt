@@ -17,10 +17,10 @@
 
 enum { PAGE_MAIN, PAGE_TABLES, PAGE_NEW, PAGE_CONTROLS, PAGE_SCORES, PAGE_CLEAR, PAGE_NAME };
 enum { ID_RESUME = 1, ID_NEW, ID_PLAYERS, ID_TABLES = ID_PLAYERS + 4, ID_SCORES, ID_CONTROLS, ID_EXIT,
-       ID_FULL, ID_SOUNDS, ID_MUSIC, ID_VIBRATION, ID_STRENGTH, ID_ZOOM = ID_STRENGTH + 3,
-       ID_BACKBOX, ID_RATE = ID_BACKBOX + 3, ID_BACK, ID_YES, ID_RESET, ID_SAVE,
+       ID_FULL, ID_SOUNDS, ID_MUSIC, ID_VIBRATION, ID_STRENGTH, ID_LAYOUT = ID_STRENGTH + 3,
+       ID_BACKBOX = ID_LAYOUT + 2, ID_RATE = ID_BACKBOX + 2, ID_BACK, ID_YES, ID_RESET, ID_SAVE,
        ID_TABLE, ID_CELL = ID_TABLE + TABLES };          /* a cell for each action and device */
-enum { BUTTON, STRONG, LIT, SWITCH, SLIDER, ALL_TABLES, TABLE, CELL };
+enum { BUTTON, STRONG, LIT, SWITCH, ALL_TABLES, TABLE, CELL };
 static const char *const actionText[ACT_COUNT] = {
     "Left flipper", "Right flipper", "Plunger", "Nudge left", "Nudge right", "Nudge up",
     "Pause", "New game", "Full screen", "Music", "Sounds", "Exit", "This menu" };
@@ -29,7 +29,7 @@ static const char *const actionText[ACT_COUNT] = {
 #define NIGHT       0xff0a0d14u
 #define MUTED       0xffa3a8b8u
 #define CAPTURE_MS  8000               /* give up waiting for a key or button */
-#define FADE_MS     900                /* the menu fades while the zoom is changed */
+#define FADE_MS     900                /* the menu fades to show a new layout */
 
 typedef struct { int id, kind, column, on, off; const char *text; double x, y, w, h; } Item;
 
@@ -50,7 +50,6 @@ static DWORD  captureStart, captureMask, openedAt;
 static int    menuKeyWait;              /* ignore the menu key until it is let go */
 static BYTE   swallow[256];             /* keys whose release is ours too */
 static POINT  mouse;                    /* where it last was, on the screen */
-static int    dragging;                 /* the slider */
 static int    fading;
 static DWORD  fadeStart;
 static char   note[96];
@@ -109,7 +108,7 @@ static void add_choice(int id, int column, double x, double y, double w, int n, 
 static void lay_main(void)
 {
     static const char *const digits[] = { "1", "2", "3", "4" }, *const strengths[] = { "Light", "Medium", "Strong" },
-                      *const backboxes[] = { "Full", "Small", "Text" };
+                      *const layouts[] = { "Original", "Centered" }, *const backboxes[] = { "Full", "Text" };
     double x = PAD, w = 316, half = (w - GAP) / 2, y = PAD + HEAD + GAP, left;
     int over = game_is_over(), full = game_is_full(), pad = controls_pad_present();
     if (!over) {
@@ -133,9 +132,9 @@ static void lay_main(void)
     if (pad && settings_get(SET_VIBRATION)) {
         add_choice(ID_STRENGTH, 1, x, y, w, 3, strengths, settings_get(SET_STRENGTH), 0); y += ROW + GAP;
     }
-    add(ID_ZOOM, SLIDER, 1, "Zoom", x + 88, y, w - 88, ROW)->off = !full; y += ROW + GAP;
+    add_choice(ID_LAYOUT, 1, x + 88, y, w - 88, 2, layouts, settings_get(SET_LAYOUT), !full); y += ROW + GAP;
     if (game_is_first()) {
-        add_choice(ID_BACKBOX, 1, x + 88, y, w - 88, 3, backboxes, settings_get(SET_BACKBOX), !full); y += ROW + GAP;
+        add_choice(ID_BACKBOX, 1, x + 88, y, w - 88, 2, backboxes, settings_get(SET_BACKBOX), !full); y += ROW + GAP;
     }
     add(ID_RATE, SWITCH, 1, "Show frame rate", x, y, w, ROW)->on = settings_get(SET_FRAME_RATE); y += ROW;
     panelW = 3 * PAD + 2 * w; panelH = (left > y ? left : y) + HINT + PAD / 2;
@@ -256,7 +255,6 @@ static void draw_switch(const Item *i, DWORD ink)
     box(i->on ? right - 2.5 - 2 * r : left + 2.5, y - r, 2 * r, 2 * r, r,
         i->on ? WHITE : paint_alpha(paint_mix(WHITE, DARK, 0.25), i->off ? 0.4 : 1));
 }
-static double slider_x(const Item *i) { return i->x + 11 + (i->w - 22) * settings_get(SET_ZOOM) / 100; }
 static void draw_item(const Item *i)
 {
     DWORD a = accent(), ink = i->off ? paint_alpha(MUTED, 0.55) : WHITE;
@@ -275,12 +273,6 @@ static void draw_item(const Item *i)
     case SWITCH:
         box(x, y, w, h, 10, paint_alpha(WHITE, i->off ? 0.05 : here ? 0.16 : 0.10));
         draw_switch(i, ink);
-        break;
-    case SLIDER:
-        box(x, y, w, h, 10, paint_alpha(WHITE, i->off ? 0.05 : 0.10));
-        box(slider_x(i) - 11, y + 2, 22, h - 4, 8, i->off ? paint_alpha(a, 0.25) : a);
-        wsprintfA(s, "%d%%", settings_get(SET_ZOOM));
-        middle_text(FONT_MEDIUM, ink, x, y, w, h, s);
         break;
     case ALL_TABLES: {
         DWORD c[TABLES];
@@ -440,8 +432,8 @@ static void draw(void)
     case PAGE_MAIN:
         title(game, game_is_over() ? "GAME OVER" : "PAUSED");
         left_text(FONT_MEDIUM, WHITE, PAD + 12, find(ID_PLAYERS)->y, 76, ROW, "Players");
-        left_text(FONT_MEDIUM, game_is_full() ? WHITE : paint_alpha(MUTED, 0.55), find(ID_ZOOM)->x - 76,
-                  find(ID_ZOOM)->y, 76, ROW, "Zoom");
+        left_text(FONT_MEDIUM, game_is_full() ? WHITE : paint_alpha(MUTED, 0.55), find(ID_LAYOUT)->x - 76,
+                  find(ID_LAYOUT)->y, 76, ROW, "Layout");
         if (find(ID_BACKBOX))
             left_text(FONT_MEDIUM, game_is_full() ? WHITE : paint_alpha(MUTED, 0.55), find(ID_BACKBOX)->x - 76,
                       find(ID_BACKBOX)->y, 76, ROW, "Backbox");
@@ -484,7 +476,7 @@ static void show(void)                  /* bring both windows up to date */
     RECT c;
     POINT o = { 0, 0 };
     double d;
-    int x, y, fade = fading && (dragging || GetTickCount() - fadeStart < FADE_MS);
+    int x, y, fade = fading && GetTickCount() - fadeStart < FADE_MS;
     if (fading && !fade) { fading = 0; dirty = 1; }
     GetClientRect(game_window(), &c); ClientToScreen(game_window(), &o);
     if (c.right < 50 || c.bottom < 50) return;           /* minimized */
@@ -536,9 +528,9 @@ static void captured(int pad, DWORD code)
     default:          lstrcpyA(note, "MaximumTilt.ini could not be saved.");
     }
 }
-static void set_zoom(int v)
+static void set_view(int option, int v)
 {
-    settings_set(SET_ZOOM, v);
+    settings_set(option, v);
     fading = 1; fadeStart = GetTickCount();
     game_view_changed();
     redraw();
@@ -577,9 +569,8 @@ static void activate(int id)
         else { menu_close(0); game_switch(id - ID_TABLE); }
         return;
     }
-    if (id >= ID_BACKBOX && id < ID_BACKBOX + 3) {
-        settings_set(SET_BACKBOX, id - ID_BACKBOX + 1); game_view_changed(); return;
-    }
+    if (id >= ID_LAYOUT && id < ID_LAYOUT + 2) { set_view(SET_LAYOUT, id - ID_LAYOUT + 1); return; }
+    if (id >= ID_BACKBOX && id < ID_BACKBOX + 2) { set_view(SET_BACKBOX, id - ID_BACKBOX + 1); return; }
     if (id >= ID_STRENGTH && id < ID_STRENGTH + 3) {
         settings_set(SET_STRENGTH, id - ID_STRENGTH + 1); controls_rumble(0, id - ID_STRENGTH + 1); return;
     }
@@ -631,10 +622,6 @@ static void move(int dx, int dy)
     int i, round;
     note[0] = 0; redraw();
     if (!s) return;
-    if (dx && s->kind == SLIDER) {
-        if (!s->off) { set_zoom(settings_get(SET_ZOOM) + dx * 5); return; }
-        if (dx > 0) return;
-    }
     for (round = 0; round < 2 && !best; round++)
         for (i = 0; i < items; i++) {
             const Item *t = &item[i];
@@ -721,8 +708,6 @@ static void poll_pad(void)
 {
     static DWORD before, nextRepeat;
     DWORD now = capture ? controls_pad_down() : controls_pad_menu(), t = GetTickCount(), hit = now & ~before;
-    const Item *s = find(selected);
-    int slide = s && s->kind == SLIDER;
     before = now;
     if (capture) {
         if (!cell_pad(selected)) return;
@@ -734,8 +719,8 @@ static void poll_pad(void)
     }
     if (hit) nextRepeat = t + 400;
     else if (now && (int)(t - nextRepeat) >= 0) {
-        hit = now & (PAD_ANY_UP | PAD_ANY_DOWN | (slide ? PAD_ANY_LEFT | PAD_ANY_RIGHT : 0));
-        nextRepeat = t + (slide ? 60 : 120);
+        hit = now & (PAD_ANY_UP | PAD_ANY_DOWN);
+        nextRepeat = t + 120;
     }
     if (page == PAGE_NAME) {            /* not the press that was meant for the ball */
         if (hit & (PAD_A | PAD_START) && t - openedAt > 600) activate(ID_SAVE);
@@ -778,13 +763,6 @@ static int item_at(int x, int y)
             return item[i].id;
     return 0;
 }
-static void drag_zoom(int x)
-{
-    const Item *i = find(ID_ZOOM);
-    double part = i ? (x / density - i->x - 11) / (i->w - 22) : 0;
-    int v = (int)floor(part * 100 + 0.5);
-    if (i && v != settings_get(SET_ZOOM)) set_zoom(v < 0 ? 0 : v > 100 ? 100 : v);
-}
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
 {
     static int pressed;
@@ -797,7 +775,6 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
     switch (m) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_MOUSEMOVE:                 /* only when it really moved */
-        if (dragging) { drag_zoom(x); return 0; }
         GetCursorPos(&p);              /* and not the menu under it */
         if ((p.x == mouse.x && p.y == mouse.y) || capture || !(id = item_at(x, y))) return 0;
         mouse = p;
@@ -805,17 +782,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp)
         return 0;
     case WM_LBUTTONDOWN:
         pressed = item_at(x, y);
-        if (!capture && pressed == ID_ZOOM && !find(ID_ZOOM)->off) {
-            selected = ID_ZOOM; dragging = 1; SetCapture(h); drag_zoom(x);
-        }
         return 0;
     case WM_LBUTTONUP:
-        if (dragging) { ReleaseCapture(); return 0; }
         if (capture) end_capture();
         else if ((id = item_at(x, y)) != 0 && id == pressed) { selected = id; activate(id); }
-        return 0;
-    case WM_CAPTURECHANGED:
-        dragging = 0; fadeStart = GetTickCount();
         return 0;
     }
     return DefWindowProcA(h, m, wp, lp);
@@ -839,7 +809,7 @@ static int make_windows(void)          /* new ones each time the menu opens */
 static int appear(int p)
 {
     if (open_ || !make_windows()) return 0;
-    open_ = 1; page = p; selected = 0; capture = dragging = fading = 0; note[0] = 0; menuKeyWait = 1;
+    open_ = 1; page = p; selected = 0; capture = fading = 0; note[0] = 0; menuKeyWait = 1;
     openedAt = GetTickCount();
     GetCursorPos(&mouse); newPlayers = players();
     SetRectEmpty(&shade);
@@ -859,7 +829,6 @@ void menu_close(int resume)
 {
     if (!open_) return;
     open_ = 0; capture = 0; lit = -1;
-    if (dragging) ReleaseCapture();
     DestroyWindow(win); DestroyWindow(dim); win = dim = 0;
     settings_save();
     if (resume && pausedIt && game_is_paused()) game_command(CMD_PAUSE);

@@ -3,13 +3,14 @@
 #define SETTINGS_H
 
 enum {
-    SET_ZOOM,                          /* 0 to 100: from the whole table to 1.5 times its size */
+    SET_LAYOUT,                        /* one of LAYOUT_; full screen */
     SET_BACKBOX,                       /* one of BACKBOX_ */
     SET_FRAME_RATE,                    /* show it */
     SET_VIBRATION, SET_STRENGTH,       /* of the gamepad with each flipper; strength 1 to 3 */
     SETTINGS
 };
-enum { BACKBOX_FULL = 1, BACKBOX_SMALL, BACKBOX_TEXT };
+enum { LAYOUT_ORIGINAL = 1, LAYOUT_CENTERED };
+enum { BACKBOX_FULL = 1, BACKBOX_TEXT };
 
 void settings_load(void);
 int  settings_get(int which);

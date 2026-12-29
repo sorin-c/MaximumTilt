@@ -1,5 +1,5 @@
 /* The full screen view. The game draws into a picture of its own size; from that, this file
- * puts together what is on the screen: the table, enlarged by the Zoom option, and the
+ * puts together what is on the screen, as the Layout and Backbox options say: the table and the
  * score panel or only what is written in it (the Backbox option). Full Tilt! 2 has no
  * panel but separate texts. Only what has changed is drawn again. */
 #define WIN32_LEAN_AND_MEAN
@@ -403,51 +403,22 @@ static Area fit_panel(const RECT *part, const Area *a, double right, double top,
     return r;
 }
 
-/* The Small backbox: the texts at the table's top left, the score at its top right. */
-static struct { int shown; double left, right, minLeft, maxRight, top, scale, gap; } row;
-static void place_row_text(int which, double x)
-{
-    enum { EDGE = 4 };
-    RECT r = written[which], all = compact;
-    if (IsRectEmpty(&r)) return;
-    InflateRect(&r, EDGE, EDGE);
-    IntersectRect(&r, &r, &all);
-    x += (r.left - written[which].left) * row.scale;
-    add(letters, wide(&compact), rect(r.left - compact.left, r.top - compact.top, wide(&r), high(&r)),
-        x, row.top + (r.top - written[which].top) * row.scale, row.scale, 1, 0);
-}
-static void place_row(void)
-{
-    int first = IsRectEmpty(&table.lower) ? UPPER : LOWER;
-    double number = IsRectEmpty(&written[NUMBER]) ? 0 : wide(&written[NUMBER]) * row.scale + row.gap * 3;
-    double firstWidth = wide(&written[first]) * row.scale;
-    double x = most(row.left - row.gap - firstWidth, row.minLeft);
-    double score = least(row.right + row.gap, row.maxRight - number - wide(&written[SCORE]) * row.scale);
-    int i;
-    if (fixedPieces < pieces) for (i = fixedPieces; i < pieces; i++) change(&piece[i].to);
-    empty_pieces(fixedPieces);
-    place_row_text(first, x);
-    place_row_text(NUMBER, score);     /* apart, so that "1 0" is not read as ten */
-    place_row_text(SCORE, score + number);
-    if (first != UPPER) {
-        double w = wide(&written[UPPER]) * row.scale;
-        place_row_text(UPPER, most(least((row.left + row.right - w) / 2, score - row.gap - w), x + firstWidth + row.gap));
-    }
-    for (i = fixedPieces; i < pieces; i++) change(&piece[i].to);
-}
-
-/* Full Tilt! 2: beside the table at about their original heights, as far out as the screen
- * allows; over a larger table on a dark ground. */
+/* Full Tilt! 2: where the game has them, or with the table centered beside it at about their
+ * original heights, as far out as the screen allows; over the table on a dark ground. */
 static Text   text[MAX_TEXTS];
 static int    texts;
-static double pictureX, pictureY, pictureScale;       /* of the whole table, not zoomed */
+static double pictureX, pictureY, pictureScale;       /* of the whole picture */
 static void place_texts(void)
 {
-    double gap = 8 * unit, zoomed = settings_get(SET_ZOOM) > 0 || height > width;
+    double gap = 8 * unit, tall = height > width;
     int i, side;
     for (i = fixedPieces; i < pieces; i++) change(&piece[i].to);
     empty_pieces(fixedPieces);
-    for (side = 0; side < 2; side++) { /* player, score and ball at the right, the rest at the left */
+    if (settings_get(SET_LAYOUT) == LAYOUT_ORIGINAL)
+        for (i = 0; i < texts; i++)
+            add(text[i].px, text[i].w, rect(0, 0, text[i].w, text[i].h), pictureX + text[i].x * pictureScale,
+                pictureY + text[i].y * pictureScale, pictureScale, 1, 0);
+    else for (side = 0; side < 2; side++) { /* player, score and ball at the right, the rest at the left */
         int order[MAX_TEXTS], n = 0, k, first;
         double tops[MAX_TEXTS], outer = side ? width - gap : gap, scale, margin, bottom = pictureY, widest = 1;
         for (i = 0; i < texts; i++) {
@@ -458,14 +429,14 @@ static void place_texts(void)
         }
         margin = side ? outer - (pictureX + table.w * pictureScale) : pictureX - outer;
         scale = between((margin + 180 * pictureScale) / 216, pictureScale, pictureScale * 1.6);
-        if (zoomed) scale = least(scale, width * 0.16 / widest);
+        if (tall) scale = least(scale, width * 0.16 / widest);
         for (k = 0; k < n; k++) {
             tops[k] = most(pictureY + text[order[k]].y * pictureScale, bottom);
             bottom = tops[k] + text[order[k]].h * scale;
         }
         for (k = n; k-- > 0;)
             tops[k] = least(tops[k], (k + 1 < n ? tops[k + 1] : height - gap) - text[order[k]].h * scale);
-        for (first = 0; zoomed && first < n; first = k) {      /* lines that belong together share one */
+        for (first = 0; tall && first < n; first = k) {      /* lines that belong together share one */
             double w = 0, end = 0, top = tops[first] - gap / 2;
             for (k = first; k < n && (k == first || tops[k] < end + gap * 2); k++) {
                 w = most(w, text[order[k]].w * scale);
@@ -518,13 +489,18 @@ static int make_screen(int w, int h)
     width = w; height = h;
     return 1;
 }
-/* The table in the middle of the screen, or as far left of it as shift says; zoomed, its
- * lower edge stays at the bottom so that the flippers are always in sight, and they are in
- * the middle, which they reach within the first fifth of the slider. */
-static void place_board(double zoom, double shift)
+/* As in the window: the whole picture, as large as it fits. */
+static void place_original(void)
 {
-    double scale = least((double)width / wide(&outline), (double)height / table.h);
-    double soon = least((zoom - 1) * 10, 1), middle = width / 2.0, x, y, left, right;
+    boardScale = pictureScale = least((double)width / table.w, (double)height / table.h);
+    pictureX = (width - table.w * pictureScale) / 2; pictureY = (height - table.h * pictureScale) / 2;
+    board.x = pictureX + outline.left * boardScale; board.y = pictureY;
+    board.w = wide(&outline) * boardScale; board.h = table.h * boardScale;
+}
+/* The table in the middle of the screen, or as far left of it as shift says. */
+static void place_centered(double shift)
+{
+    double scale = least((double)width / wide(&outline), (double)height / table.h), left, right;
     Area a;
     a.w = wide(&outline) * scale; a.h = table.h * scale;
     a.x = (width - a.w) / 2;
@@ -533,80 +509,63 @@ static void place_board(double zoom, double shift)
         table_edges(&a, a.y + a.h * 0.93, a.y + a.h, &left, &right);
         if (left < right) a.x = between(a.x + (width - left - right) / 2, 0, most(width - a.w, 0));
     }
-    a.x -= shift * (1 - soon);
-    pictureX = a.x - outline.left * scale; pictureY = a.y; pictureScale = scale;
-    x = a.x + (table.flippers - outline.left) * scale;     /* the flippers */
-    y = a.y + a.h;
-    board.x = middle + (a.x - middle) * zoom - (x - middle) * zoom * soon;
-    board.y = y - a.h * zoom;
-    board.w = a.w * zoom; board.h = a.h * zoom;
-    boardScale = scale * zoom;
+    a.x -= shift;
+    pictureX = a.x - outline.left * scale; pictureY = a.y;
+    board = a;
+    boardScale = pictureScale = scale;
 }
 static int layout(int w, int h)
 {
-    double zoom = 1 + settings_get(SET_ZOOM) / 200.0, edge, gap, right, top, bottom, natural, shift, room;
-    int style = settings_get(SET_BACKBOX), i;
+    double edge, gap, right, scale, natural, shift, room;
+    int original = settings_get(SET_LAYOUT) == LAYOUT_ORIGINAL, text_ = settings_get(SET_BACKBOX) == BACKBOX_TEXT, i;
+    const RECT *part = text_ ? &compact : &panel;
     RECT all;
+    Area p;
     if (!measured || w < 2 || h < 2 || !make_screen(w, h)) return 0;
     unit = least(w, h) / 440.0;
     edge = 10 * unit; gap = 6 * unit;
-    right = w - edge; top = edge; bottom = h - edge;
+    right = w - edge;
     empty_pieces(0);
     changes = 0;
     all = rect(0, 0, w, h);
     change(&all);
-    row.shown = 0;
-    place_board(zoom, 0);
-    if (!table.first) {
-        add(table.px, table.w, rect(0, 0, table.w, table.h), board.x - outline.left * boardScale, board.y, boardScale, 0, 0);
+    if (original) place_original(); else place_centered(0);
+    if (!table.first || (original && !text_)) {
+        add(table.px, table.w, rect(0, 0, table.w, table.h), pictureX, pictureY, pictureScale, 0, 0);
         fixedPieces = pieces;
-        place_texts();
+        if (!table.first) place_texts();
         return 1;
     }
-    if (style == BACKBOX_SMALL) {
-        double unused, line = high(&table.score);
-        add(table.px, table.w, outline, board.x, board.y, boardScale, 0, 0);
-        fixedPieces = pieces;
-        row.shown = 1;
-        row.scale = 19 * unit / line; row.gap = line * row.scale / 2;
-        row.top = top; row.minLeft = edge; row.maxRight = right;
-        table_edges(&board, top, top + high(&table.upper) * row.scale, &row.left, &unused);
-        table_edges(&board, top, top + line * row.scale, &unused, &row.right);
-        read_letters();
-        place_row();
-        return 1;
-    }
-    {
-        const RECT *part = style == BACKBOX_TEXT ? &compact : &panel;
-        double minWidth = zoom > 1 ? w * 0.14 : 8, scale;
-        Area p;
+    if (original) {
+        p.x = pictureX + part->left * pictureScale; p.y = pictureY + part->top * pictureScale;
+        p.w = wide(part) * pictureScale;
+    } else {
         natural = wide(part) * pictureScale;
         room = pictureX + outline.left * pictureScale;     /* left of the table */
         /* a screen that is not wide enough for both has the table a little to the left */
         for (shift = 0; ; shift += 8) {
-            place_board(zoom, least(shift, room));
+            place_centered(least(shift, room));
             p = fit_panel(part, &board, least(right, pictureX + outline.right * pictureScale + gap * 4 + natural),
-                          top, h > w ? h / 2 : bottom, natural, minWidth, gap);
+                          edge, h > w ? h / 2 : h - edge, natural, 8, gap);
             if (p.w >= natural * 0.85 || shift >= room || h > w) break;
         }
-        add(table.px, table.w, outline, board.x, board.y, boardScale, 0, 0);
-        scale = p.w / wide(part);
-        if (style == BACKBOX_TEXT) {
-            read_letters();
-            add(letters, wide(&compact), rect(0, 0, wide(&compact), high(&compact)), p.x, p.y, scale, 1, 0);
-        } else {
-            add(table.px, table.w, *part, p.x, p.y, scale, 0, 0);
-            for (i = 0; i < lineCount; i++) {
-                RECT l = lines[i];
-                add(0, 0, rect(0, 0, (int)ceil(wide(&l) * scale), (int)ceil(high(&l) * scale)),
-                    p.x + (l.left - part->left) * scale, p.y + (l.top - part->top) * scale, 1, 1, 0xff000000);
-            }
-        }
-        fixedPieces = pieces;
     }
+    add(table.px, table.w, outline, board.x, board.y, boardScale, 0, 0);
+    scale = p.w / wide(part);
+    if (text_) {
+        read_letters();
+        add(letters, wide(&compact), rect(0, 0, wide(&compact), high(&compact)), p.x, p.y, scale, 1, 0);
+    } else {
+        add(table.px, table.w, *part, p.x, p.y, scale, 0, 0);
+        for (i = 0; i < lineCount; i++) {
+            RECT l = lines[i];
+            add(0, 0, rect(0, 0, (int)ceil(wide(&l) * scale), (int)ceil(high(&l) * scale)),
+                p.x + (l.left - part->left) * scale, p.y + (l.top - part->top) * scale, 1, 1, 0xff000000);
+        }
+    }
+    fixedPieces = pieces;
     return 1;
 }
-
 int view_layout(int w, int h)
 {
     int i, ok = layout(w, h);
@@ -630,8 +589,7 @@ void view_changed(int x0, int y0, int x1, int y1)
         if (IntersectRect(&to, &to, &p->to)) change(&to);
     }
     if (table.first && settings_get(SET_BACKBOX) != BACKBOX_FULL && IntersectRect(&c, &r, &compact) && read_letters()) {
-        if (row.shown) place_row();
-        else for (i = 0; i < pieces; i++) if (piece[i].px == letters) change(&piece[i].to);
+        for (i = 0; i < pieces; i++) if (piece[i].px == letters) change(&piece[i].to);
     }
 }
 void view_balls(const Ball *b, int n)

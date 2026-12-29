@@ -41,9 +41,11 @@ Press **Esc**, or **Start** on a gamepad. The menu pauses the game and works wit
 - the high scores; after a game, the name you entered last is filled in already
 - sounds and music
 - vibration of the gamepad with the flippers, light to strong
-- in full screen, **Zoom**, which makes the table up to one and a half times as large, with the flippers always in sight
-- in full screen on the Full Tilt! 1 tables, **Backbox**: the whole score panel, only its texts beside the table, or only its texts at the right
+- in full screen, **Layout**: the original one, or the table in the middle of the screen
+- in full screen on the Full Tilt! 1 tables, **Backbox**: the whole score panel, or only its texts
 - the frame rate
+
+In full screen the ball moves in steps finer than the game's own dots.
 
 Choose keys and gamepad buttons with **Controls** in the launcher, which sets them for all the tables, or in this menu, which sets them for the game you are playing. They are saved in `MaximumTilt.ini` in each game's folder, which you can also edit by hand: it lists every key and button name, and changes apply while the game is running.
 
